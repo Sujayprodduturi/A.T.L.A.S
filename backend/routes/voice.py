@@ -27,9 +27,15 @@ class TTSRequest(BaseModel):
 @router.post("/tts")
 async def text_to_speech(req: TTSRequest):
     """Convert text to speech audio (WAV)."""
+    from services.agent_registry import registry
     try:
         provider = get_provider()
         audio_bytes = await provider.synthesize(req.text, voice=req.voice)
+        registry.update(
+            "vox", state="online",
+            stats=[["TTS", "Kokoro"], ["STT", "faster-whisper"], ["VOICE", "bm_george"]],
+            line=f"Spoke: {req.text[:60]}",
+        )
         return Response(
             content=audio_bytes,
             media_type="audio/wav",
@@ -43,12 +49,15 @@ async def text_to_speech(req: TTSRequest):
 @router.post("/stt")
 async def speech_to_text(audio: UploadFile = File(...)):
     """Transcribe uploaded audio to text."""
+    from services.agent_registry import registry
     try:
         audio_bytes = await audio.read()
         if len(audio_bytes) == 0:
             raise HTTPException(400, "Empty audio file")
 
         result = await stt_service.transcribe(audio_bytes)
+        text = (result.get("text") or "")[:60] if isinstance(result, dict) else ""
+        registry.update("vox", line=f"Heard: {text}" if text else "Transcription done")
         return result
     except HTTPException:
         raise

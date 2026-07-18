@@ -18,7 +18,10 @@ from routes.calendar import router as calendar_router
 from routes.agents import router as agents_router
 from routes.tasks import router as tasks_router
 from routes.events import router as events_router, ws_manager
+from routes.metrics import router as metrics_router
 from services import scheduler
+from services import intel_scanner
+from services.agent_registry import registry as agent_registry
 
 logging.basicConfig(
     level=logging.INFO,
@@ -32,6 +35,8 @@ async def lifespan(app: FastAPI):
     """Startup and shutdown hooks."""
     # ── Startup ──
     start_watcher()
+    agent_registry.attach_ws(ws_manager)
+    intel_scanner.attach_ws(ws_manager)
     await scheduler.start(ws_manager)
     yield
     # ── Shutdown ──
@@ -64,6 +69,7 @@ app.include_router(calendar_router)
 app.include_router(agents_router)
 app.include_router(tasks_router)
 app.include_router(events_router)
+app.include_router(metrics_router)
 
 
 # ─── Health check ───

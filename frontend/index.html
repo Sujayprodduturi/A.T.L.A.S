@@ -2,346 +2,443 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=1440,height=900,initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>A.T.L.A.S — Autonomous Tactical Liaison & Advisory System</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div class="hud">
-  <!-- Background effects -->
+<div id="hud">
   <div class="grid-bg"></div>
   <div class="scan-line"></div>
-  <div class="vignette"></div>
 
-  <!-- Frame corners -->
+  <!-- ============ TOP BAR ============ -->
+  <div class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" width="32" height="32">
+        <polygon points="20,3 35,11.5 35,28.5 20,37 5,28.5 5,11.5" fill="none" stroke="#4fd1ff" stroke-width="1" opacity=".75"/>
+        <polygon points="20,9 29,14 29,26 20,31 11,26 11,14" fill="none" stroke="#4fd1ff" stroke-width=".6" opacity=".28" stroke-dasharray="1.5 2.5"/>
+        <path d="M 12.5 29 L 20 12 L 27.5 29" fill="none" stroke="#4fd1ff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+        <line x1="15.5" y1="22.5" x2="24.5" y2="22.5" stroke="#4fd1ff" stroke-width="1.3" stroke-linecap="round"/>
+        <circle cx="35" cy="11.5" r="1.6" fill="#ffb547" style="animation:breathe 2s ease-in-out infinite"/>
+      </svg>
+      <div class="brand-txt">
+        <div class="brand-name">A T L A S</div>
+        <div class="brand-sub">AUTONOMOUS · TACTICAL · LIAISON &amp; ADVISORY · SYSTEM</div>
+      </div>
+    </div>
+
+    <div class="top-center">
+      <span id="top-date">—</span>
+      <span class="div"></span>
+      <span><b id="top-time">—</b> IST</span>
+      <span class="div"></span>
+      <span id="top-day">DAY — / 90</span>
+      <span class="div"></span>
+      <span>v5.0</span>
+    </div>
+
+    <div class="top-right">
+      <div class="uplink">
+        <span class="lbl">UPLINK</span>
+        <span class="up down" id="up-gmail"><i></i>GMAIL</span>
+        <span class="up down" id="up-cal"><i></i>CAL</span>
+        <span class="up down" id="up-vault"><i></i>VAULT</span>
+        <span class="up down" id="up-voice"><i></i>VOICE</span>
+        <span class="up warn" id="up-agents"><i></i>AGENTS</span>
+      </div>
+      <div class="ops-badge" id="ops-badge"><i></i><span id="ops-badge-label">OPS MODE</span></div>
+    </div>
+  </div>
+
+  <!-- ============ BODY GRID ============ -->
+  <div class="body-grid">
+
+    <!-- ======== LEFT: TOPOLOGY + VAULT ======== -->
+    <div class="col">
+      <div class="panel topo-panel">
+        <div class="panel-h">
+          <span class="t">AGENT TOPOLOGY · LIVE</span>
+          <span class="r" id="topo-count">— ONLINE · — THINKING</span>
+        </div>
+
+        <div class="topo-canvas">
+          <svg class="topo-svg" viewBox="0 0 320 556" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="flow-amb" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0" stop-color="#ffb547" stop-opacity="0"/>
+                <stop offset=".5" stop-color="#ffb547" stop-opacity="1"/>
+                <stop offset="1" stop-color="#ffb547" stop-opacity="0"/>
+              </linearGradient>
+            </defs>
+            <!-- L3 → L2 -->
+            <path d="M 52 88 L 52 170" stroke="rgba(79,209,255,.55)" stroke-width="1" fill="none"/>
+            <path id="af-mail" class="amber-flow" d="M 52 88 L 52 170" stroke="url(#flow-amb)" stroke-width="1.8" stroke-dasharray="6 40" fill="none"/>
+            <path d="M 160 88 L 160 170" stroke="rgba(79,209,255,.55)" stroke-width="1" fill="none"/>
+            <path d="M 268 88 L 268 170" stroke="rgba(79,209,255,.55)" stroke-width="1" fill="none"/>
+            <path d="M 52 88 C 52 130, 160 130, 160 170" stroke="rgba(79,209,255,.32)" stroke-width=".9" fill="none"/>
+            <path d="M 268 88 C 268 138, 52 138, 52 170" stroke="rgba(79,209,255,.32)" stroke-width=".9" fill="none"/>
+            <path id="af-news" class="amber-flow" d="M 268 88 C 268 138, 52 138, 52 170" stroke="url(#flow-amb)" stroke-width="1.6" stroke-dasharray="6 40" fill="none"/>
+            <!-- L2 → L1 -->
+            <path d="M 52 235 C 52 290, 68 300, 68 346" stroke="rgba(79,209,255,.4)" stroke-width="1" fill="none"/>
+            <path id="af-intel" class="amber-flow" d="M 52 235 C 52 290, 68 300, 68 346" stroke="#ffb547" stroke-width="1" stroke-dasharray="4 4" fill="none"/>
+            <path d="M 160 235 L 160 346" stroke="rgba(79,209,255,.55)" stroke-width="1" fill="none"/>
+            <path d="M 268 235 C 268 290, 252 300, 252 346" stroke="rgba(79,209,255,.4)" stroke-width="1" fill="none"/>
+            <path id="af-brief" class="amber-flow" d="M 268 235 C 268 290, 252 300, 252 346" stroke="#ffb547" stroke-width="1" stroke-dasharray="4 4" fill="none"/>
+            <!-- L1 → L0 -->
+            <path d="M 68 424 C 68 448, 52 448, 52 472" stroke="rgba(79,209,255,.5)" stroke-width="1" fill="none"/>
+            <path d="M 160 424 L 160 472" stroke="rgba(79,209,255,.5)" stroke-width="1" fill="none"/>
+            <path d="M 252 424 C 252 448, 268 448, 268 472" stroke="rgba(79,209,255,.5)" stroke-width="1" fill="none"/>
+          </svg>
+
+          <span class="topo-lbl" style="top:12px">L3 · SENSORS</span>
+          <div class="topo-guide" style="top:22px"></div>
+          <span class="topo-lbl" style="top:154px">L2 · COGNITION</span>
+          <div class="topo-guide" style="top:164px"></div>
+          <span class="topo-lbl" style="top:312px">L1 · CORE</span>
+          <div class="topo-guide" style="top:322px"></div>
+          <span class="topo-lbl" style="top:456px">L0 · ACTUATORS</span>
+          <div class="topo-guide" style="top:466px"></div>
+
+          <!-- L3 SENSORS -->
+          <div class="topo-row" style="top:28px">
+            <div class="tn" id="tn-mail" data-node="mail">
+              <span class="ico">✉</span><div class="nm">Mail</div>
+              <div class="d1">—</div>
+              <div class="d2">—</div>
+              <div class="prog"><i></i></div>
+              <span class="badge"></span>
+            </div>
+            <div class="tn" id="tn-cal" data-node="cal">
+              <span class="ico">◫</span><div class="nm">Calendar</div>
+              <div class="d1">—</div>
+              <div class="d2">—</div>
+              <div class="prog"><i></i></div>
+              <span class="badge"></span>
+            </div>
+            <div class="tn" id="tn-news" data-node="news">
+              <span class="ico">◉</span><div class="nm">News · Web</div>
+              <div class="d1">—</div>
+              <div class="d2">poll · 15m</div>
+              <div class="prog"><i></i></div>
+              <span class="badge"></span>
+            </div>
+          </div>
+
+          <!-- L2 COGNITION -->
+          <div class="topo-row" style="top:170px">
+            <div class="tn" id="tn-intel" data-node="intel">
+              <span class="ico">◊</span><div class="nm">Intel</div>
+              <div class="d1">—</div>
+              <div class="d2">—</div>
+              <div class="prog"><i></i></div>
+              <span class="badge"></span>
+            </div>
+            <div class="tn" id="tn-triage" data-node="triage">
+              <span class="ico">▤</span><div class="nm">Triage</div>
+              <div class="d1">—</div>
+              <div class="d2">—</div>
+              <div class="prog"><i></i></div>
+              <span class="badge"></span>
+            </div>
+            <div class="tn" id="tn-brief" data-node="brief">
+              <span class="ico">≣</span><div class="nm">Brief</div>
+              <div class="d1">—</div>
+              <div class="d2">—</div>
+              <div class="prog"><i></i></div>
+              <span class="badge"></span>
+            </div>
+          </div>
+
+          <!-- L1 CORE -->
+          <div class="core-bar" id="tn-core" data-node="core">
+            <div class="core-head">
+              <div class="core-name"><i></i><span>ATLAS</span></div>
+              <span class="core-load" id="core-load">STANDBY</span>
+            </div>
+            <div class="core-model" id="core-model">CLAUDE · SONNET 5 + HAIKU 4.5 · API</div>
+            <div class="core-thought" id="core-thought">▸ Awaiting instructions, sir.</div>
+          </div>
+
+          <!-- L0 ACTUATORS -->
+          <div class="topo-row" style="top:472px">
+            <div class="tn" id="tn-vox" data-node="vox">
+              <span class="ico">◐</span><div class="nm">Voice</div>
+              <div class="d1">TTS · Kokoro</div>
+              <div class="d2">STT · local</div>
+              <div class="prog"><i></i></div>
+              <span class="badge" id="vox-badge"></span>
+            </div>
+            <div class="tn" id="tn-dispatch" data-node="dispatch">
+              <span class="ico">◈</span><div class="nm">Actions</div>
+              <div class="d1">router · ready</div>
+              <div class="d2">—</div>
+              <div class="prog"><i></i></div>
+              <span class="badge"></span>
+            </div>
+            <div class="tn" id="tn-library" data-node="library">
+              <span class="ico">◨</span><div class="nm">Knowledge</div>
+              <div class="d1">—</div>
+              <div class="d2">—</div>
+              <div class="prog"><i></i></div>
+              <span class="badge"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- footer: legend / hover brief -->
+        <div class="topo-foot">
+          <div class="topo-legend" id="topo-legend">
+            <div class="dots">
+              <span><i class="on"></i>ONLINE</span>
+              <span><i class="th"></i>THINKING</span>
+              <span><i class="fl"></i>FLOW</span>
+            </div>
+            <div class="hint">Hover any node for its live brief · click to open the drill-down in the centre stage.</div>
+          </div>
+          <div class="topo-brief" id="topo-brief">
+            <div class="bt" id="brief-title">—</div>
+            <div class="bb" id="brief-body">—</div>
+            <div class="kv" id="brief-kv"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- KNOWLEDGE VAULT -->
+      <div class="panel vault-panel">
+        <div class="panel-h">
+          <span class="t">KNOWLEDGE VAULT</span>
+          <span class="r" id="vault-count">— ITEMS · LOCAL</span>
+        </div>
+        <div class="vault-list" id="vault-list"></div>
+        <div class="vault-foot">
+          <span class="lw" id="vault-lastwrite">LAST WRITE · —</span>
+          <span class="open" onclick="openVaultOverlay()">OPEN VAULT →</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ======== CENTER: HERO STAGE ======== -->
+    <div class="col">
+      <div class="hero">
+        <!-- drill-down overlay -->
+        <div class="stage-overlay" id="stage-overlay">
+          <div class="ov-head">
+            <span class="t" id="ov-title">—</span>
+            <button class="ov-close" onclick="closeOverlay()">CLOSE ✕</button>
+          </div>
+          <div class="ov-body" id="ov-body"></div>
+          <div class="ov-lines" id="ov-lines"></div>
+          <div class="ov-foot" id="ov-foot">DRILL-DOWN · LIVE DATA</div>
+        </div>
+
+        <div class="hero-head">
+          <span class="hero-eyebrow" id="hero-eyebrow">OPS · —</span>
+          <div class="hero-greet" id="hero-greet">Good evening, <b>Sujay</b>.</div>
+        </div>
+
+        <!-- ORB -->
+        <div class="orb-wrap" id="orb" title="Tap to speak · tap again to stop">
+          <svg viewBox="0 0 220 220" width="264" height="264">
+            <defs>
+              <radialGradient id="orb-glow" cx="50%" cy="50%">
+                <stop offset="0%" stop-color="#7fe0ff" stop-opacity=".7"/>
+                <stop offset="50%" stop-color="#4fd1ff" stop-opacity=".14"/>
+                <stop offset="100%" stop-color="#4fd1ff" stop-opacity="0"/>
+              </radialGradient>
+            </defs>
+            <circle cx="110" cy="110" r="98" fill="url(#orb-glow)"/>
+            <g style="animation:rotate-slow 40s linear infinite;transform-origin:110px 110px">
+              <ellipse cx="110" cy="110" rx="96" ry="96" fill="none" stroke="#4fd1ff" stroke-width=".9" stroke-dasharray="1.4 5" opacity=".7"/>
+              <ellipse cx="110" cy="110" rx="78" ry="96" fill="none" stroke="#4fd1ff" stroke-width=".9" stroke-dasharray="1.4 5" opacity=".6"/>
+              <ellipse cx="110" cy="110" rx="54" ry="96" fill="none" stroke="#4fd1ff" stroke-width=".9" stroke-dasharray="1.4 5" opacity=".5"/>
+              <ellipse cx="110" cy="110" rx="26" ry="96" fill="none" stroke="#4fd1ff" stroke-width=".9" stroke-dasharray="1.4 5" opacity=".42"/>
+            </g>
+            <g style="animation:rotate-rev 55s linear infinite;transform-origin:110px 110px">
+              <circle cx="110" cy="110" r="104" fill="none" stroke="#4fd1ff" stroke-width=".7" stroke-dasharray="1 7" opacity=".35"/>
+            </g>
+            <ellipse cx="110" cy="110" rx="96" ry="22" fill="none" stroke="#4fd1ff" stroke-width=".9" stroke-dasharray="1.4 5" opacity=".6"/>
+            <ellipse cx="110" cy="78" rx="90" ry="20" fill="none" stroke="#4fd1ff" stroke-width=".9" stroke-dasharray="1.4 5" opacity=".55"/>
+            <ellipse cx="110" cy="48" rx="68" ry="15" fill="none" stroke="#4fd1ff" stroke-width=".9" stroke-dasharray="1.4 5" opacity=".45"/>
+            <ellipse cx="110" cy="142" rx="90" ry="20" fill="none" stroke="#4fd1ff" stroke-width=".9" stroke-dasharray="1.4 5" opacity=".55"/>
+            <ellipse cx="110" cy="172" rx="68" ry="15" fill="none" stroke="#4fd1ff" stroke-width=".9" stroke-dasharray="1.4 5" opacity=".45"/>
+            <circle id="orb-ring" cx="110" cy="110" r="96" fill="none" stroke="#4fd1ff" stroke-width="1" opacity=".65"/>
+            <circle cx="152" cy="60" r="2" fill="#7fe0ff" style="animation:breathe 2.5s ease-in-out infinite"/>
+            <circle cx="64" cy="86" r="1.6" fill="#7fe0ff" opacity=".7"/>
+            <circle cx="140" cy="150" r="1.6" fill="#7fe0ff" opacity=".75"/>
+            <circle cx="78" cy="162" r="1.4" fill="#7fe0ff" opacity=".6"/>
+            <circle cx="128" cy="42" r="2.2" fill="#ffb547" style="animation:breathe 2s ease-in-out infinite"/>
+            <circle cx="56" cy="126" r="1.7" fill="#ffb547" opacity=".85"/>
+            <circle cx="176" cy="118" r="1.4" fill="#7fe0ff" opacity=".55"/>
+            <circle id="orb-pulse" cx="110" cy="110" r="14" fill="none" stroke="#4fd1ff" stroke-width=".8" opacity=".6" style="animation:pulse-ring 3s ease-out infinite;transform-origin:110px 110px"/>
+            <circle id="orb-core" cx="110" cy="110" r="7" fill="#4fd1ff" style="animation:breathe 1.6s ease-in-out infinite;filter:drop-shadow(0 0 10px #4fd1ff)"/>
+          </svg>
+        </div>
+        <div class="orb-hint">TAP CORE · IDLE → LISTENING → THINKING → SPEAKING</div>
+
+        <div class="orb-status">
+          <div class="orb-tag" id="orb-tag"><i id="orb-tag-dot"></i><span id="orb-tag-text">ATLAS · STANDBY</span></div>
+          <div class="orb-quote" id="orb-quote">“Standing by for your command, sir.”</div>
+        </div>
+
+        <div class="waveform" id="waveform">
+          <i style="height:60%;animation-delay:0s"></i>
+          <i style="height:90%;animation-delay:.1s"></i>
+          <i style="height:40%;animation-delay:.2s"></i>
+          <i style="height:75%;animation-delay:.3s"></i>
+          <i style="height:95%;animation-delay:.15s"></i>
+          <i style="height:50%;animation-delay:.25s"></i>
+          <i style="height:80%;animation-delay:.35s"></i>
+          <i style="height:35%;animation-delay:.05s"></i>
+          <i style="height:70%;animation-delay:.4s"></i>
+          <i style="height:55%;animation-delay:.2s"></i>
+          <i style="height:88%;animation-delay:.1s"></i>
+          <i style="height:45%;animation-delay:.3s"></i>
+        </div>
+
+        <div class="input-row">
+          <button id="mic-btn" title="Mic — tap to dictate">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+              <line x1="12" y1="19" x2="12" y2="22"/>
+            </svg>
+          </button>
+          <input id="cmd-input" placeholder='Ask ATLAS, dictate with Ctrl+Win, or say "Hey ATLAS"…' autocomplete="off">
+        </div>
+
+        <div class="chips-row">
+          <div class="chips">
+            <button class="chip active" id="chip-ops" onclick="setMode('ops')">◐ OPS</button>
+            <button class="chip" id="chip-focus" onclick="setMode('focus')">FOCUS</button>
+            <button class="chip" id="chip-evening" onclick="setMode('evening')">EVENING</button>
+          </div>
+          <div class="chips">
+            <button class="chip danger" id="stop-btn" onclick="stopSpeaking()">■ STOP</button>
+            <button class="chip amber" id="mute-btn" onclick="toggleMute()">MUTE</button>
+            <span class="kbd-hint"><span class="kbd">Ctrl</span><span class="kbd">Win</span> DICTATE</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- DAY TIMELINE -->
+      <div class="panel timeline-panel">
+        <div class="panel-h">
+          <span class="t">TODAY · TIMELINE</span>
+          <span class="r" id="tl-summary">—</span>
+        </div>
+        <div class="tl-strip" id="tl-strip">
+          <div class="tl-now" id="tl-now"><div class="tl-now-dot"></div></div>
+        </div>
+        <div class="tl-labels" id="tl-labels">
+          <span class="h0">06</span>
+          <span style="left:16.7%">09</span>
+          <span style="left:33.3%">12</span>
+          <span style="left:50%">15</span>
+          <span style="left:66.7%">18</span>
+          <span style="left:83.3%">21</span>
+          <span class="h24">24</span>
+          <span class="now" id="tl-now-label">NOW</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ======== RIGHT: PROACTIVE ======== -->
+    <div class="right-col">
+      <div class="right-head">
+        <span class="t">PROACTIVE · NEEDS YOU</span>
+        <span class="c" id="pn-count"><b>0</b> · 0 URGENT</span>
+      </div>
+
+      <div class="tabs">
+        <button class="tab active" data-tab="all" onclick="switchTab('all')">ALL <small id="tabc-all">0</small></button>
+        <button class="tab" data-tab="task" onclick="switchTab('task')">TASKS <small id="tabc-task">0</small></button>
+        <button class="tab" data-tab="email" onclick="switchTab('email')">EMAIL <small id="tabc-email">0</small></button>
+        <button class="tab" data-tab="news" onclick="switchTab('news')">NEWS <small id="tabc-news">0</small></button>
+        <button class="tab" data-tab="event" onclick="switchTab('event')">EVENTS <small id="tabc-event">0</small></button>
+      </div>
+
+      <div class="card-list" id="card-list"></div>
+      <button class="add-task" onclick="addTask()">+ Add task…</button>
+    </div>
+  </div>
+
+  <!-- ============ BOTTOM BAR ============ -->
+  <div class="botbar">
+    <div class="bb-metric">
+      <div class="bb-k">INBOX · UNREAD</div>
+      <div class="bb-v" id="bb-inbox">— <small>messages</small></div>
+    </div>
+    <div class="bb-div"></div>
+    <div class="bb-metric">
+      <div class="bb-k">TODAY · SCHEDULE</div>
+      <div class="bb-v" id="bb-sched">— <small>events</small></div>
+    </div>
+    <div class="bb-div"></div>
+    <div class="bb-ring">
+      <svg width="52" height="52" viewBox="0 0 52 52">
+        <circle cx="26" cy="26" r="22" fill="none" stroke="rgba(79,209,255,.12)" stroke-width="3"/>
+        <circle id="ring-mission" cx="26" cy="26" r="22" fill="none" stroke="#ffb547" stroke-width="3" stroke-dasharray="138.2" stroke-dashoffset="138.2" transform="rotate(-90 26 26)" stroke-linecap="round"/>
+        <text id="ring-mission-text" x="26" y="30" text-anchor="middle" fill="#e6f4ff" font-family="Space Grotesk" font-size="12" font-weight="500">D-—</text>
+      </svg>
+      <div class="txt">
+        <div class="bb-k">MISSION · MVP</div>
+        <div class="v" id="bb-mission">— <small>· —/90 elapsed</small></div>
+      </div>
+    </div>
+    <div class="bb-div"></div>
+    <div class="bb-ring">
+      <svg width="52" height="52" viewBox="0 0 52 52">
+        <circle cx="26" cy="26" r="22" fill="none" stroke="rgba(79,209,255,.12)" stroke-width="3"/>
+        <circle id="ring-validation" cx="26" cy="26" r="22" fill="none" stroke="#4fd1ff" stroke-width="3" stroke-dasharray="138.2" stroke-dashoffset="138.2" transform="rotate(-90 26 26)" stroke-linecap="round"/>
+        <text id="ring-validation-text" x="26" y="30" text-anchor="middle" fill="#e6f4ff" font-family="Space Grotesk" font-size="12" font-weight="500">—/—</text>
+      </svg>
+      <div class="txt">
+        <div class="bb-k">VALIDATION</div>
+        <div class="v" id="bb-validation">Interviews <small>· phase 1</small></div>
+      </div>
+    </div>
+    <div class="bb-div"></div>
+    <div class="bb-cost">
+      <div class="k-row">
+        <span class="bb-k">API COST · 7-DAY</span>
+        <span class="bb-trend" id="bb-trend">—</span>
+      </div>
+      <div class="amount" id="bb-cost">$0.00 <small>this month</small></div>
+      <div class="bb-spark">
+        <svg viewBox="0 0 180 28" preserveAspectRatio="none">
+          <defs>
+            <linearGradient id="spark-fill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#4fd1ff" stop-opacity=".38"/>
+              <stop offset="1" stop-color="#4fd1ff" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+          <path id="spark-area" d="" fill="url(#spark-fill)"/>
+          <polyline id="spark-line" points="" fill="none" stroke="#4fd1ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle id="spark-dot" cx="180" cy="14" r="2.2" fill="#ffb547"/>
+        </svg>
+      </div>
+      <div class="bb-split" id="bb-split"><span>—</span></div>
+    </div>
+    <div class="bb-div"></div>
+    <div class="bb-metric">
+      <div class="bb-k">DECISIONS · OPEN</div>
+      <div class="bb-v" id="bb-decisions">— <small></small></div>
+    </div>
+    <div class="bb-system">
+      <div class="bb-k">SYSTEM</div>
+      <div class="ok-row"><i id="sys-dot"></i><span id="sys-text">—</span></div>
+      <div class="sub" id="sys-sub">checking…</div>
+    </div>
+  </div>
+
+  <!-- frame corners -->
   <div class="frame-c tl"></div>
   <div class="frame-c tr"></div>
   <div class="frame-c bl"></div>
   <div class="frame-c br"></div>
-
-  <!-- ── TOP BAR ── -->
-  <div class="hud-top">
-    <div class="hud-brand">
-      <div class="hud-brand-mark">
-        <svg viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <circle cx="14" cy="14" r="13" stroke="#4fd1ff" stroke-width="1.5" stroke-dasharray="3 3" opacity=".5"/>
-          <circle cx="14" cy="14" r="8" stroke="#4fd1ff" stroke-width="1" opacity=".3"/>
-          <circle cx="14" cy="14" r="3.5" fill="#4fd1ff" opacity=".85"/>
-          <line x1="14" y1="0" x2="14" y2="6" stroke="#4fd1ff" stroke-width="1" opacity=".4"/>
-          <line x1="14" y1="22" x2="14" y2="28" stroke="#4fd1ff" stroke-width="1" opacity=".4"/>
-          <line x1="0" y1="14" x2="6" y2="14" stroke="#4fd1ff" stroke-width="1" opacity=".4"/>
-          <line x1="22" y1="14" x2="28" y2="14" stroke="#4fd1ff" stroke-width="1" opacity=".4"/>
-        </svg>
-      </div>
-      <div class="hud-brand-txt">
-        <span class="hud-brand-name">A.T.L.A.S</span>
-        <span class="hud-brand-sub mono">AUTONOMOUS TACTICAL LIAISON</span>
-      </div>
-    </div>
-
-    <div class="hud-top-center">
-      <span id="top-date" class="mono">—</span>
-      <span class="div"></span>
-      <span id="top-time" class="mono">—</span>
-      <span class="div"></span>
-      <span id="top-mvp" class="mono">v4.0</span>
-    </div>
-
-    <div class="hud-top-right">
-      <div class="conn-strip" id="pill-connectors">
-        <span class="lbl">SYS</span>
-        <span class="conn" id="conn-gmail"><span class="cd"></span>GMAIL</span>
-        <span class="conn" id="conn-cal"><span class="cd"></span>CAL</span>
-        <span class="conn" id="conn-vault"><span class="cd"></span>VAULT</span>
-        <span class="conn" id="conn-voice"><span class="cd"></span>VOICE</span>
-      </div>
-      <div class="hud-mode-chip">
-        <span class="dot"></span>
-        <span class="mono" id="mode-label">STANDBY</span>
-      </div>
-    </div>
-  </div>
-
-  <!-- ── MAIN GRID ── -->
-  <div class="hud-body">
-
-    <!-- ── LEFT: AGENT TOPOLOGY ── -->
-    <div class="panel topo-panel">
-      <div class="panel-h">
-        <span class="t">AGENT TOPOLOGY</span>
-        <span class="r" id="topo-status">ALL NOMINAL</span>
-      </div>
-      <div class="topo-canvas">
-        <!-- SVG connector paths -->
-        <svg class="topo-svg" viewBox="0 0 310 540" preserveAspectRatio="xMidYMid meet">
-          <defs>
-            <linearGradient id="pathGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stop-color="#4fd1ff" stop-opacity=".6"/>
-              <stop offset="100%" stop-color="#4fd1ff" stop-opacity=".1"/>
-            </linearGradient>
-          </defs>
-          <!-- L3→L2 connectors -->
-          <path d="M55,70 C55,110 55,120 55,155" stroke="url(#pathGrad)" stroke-width="1" fill="none" stroke-dasharray="4 4" style="animation:dash-flow 2s linear infinite"/>
-          <path d="M155,70 C155,110 155,120 155,155" stroke="url(#pathGrad)" stroke-width="1" fill="none" stroke-dasharray="4 4" style="animation:dash-flow 2s linear infinite;animation-delay:.3s"/>
-          <path d="M255,70 C255,110 155,120 155,155" stroke="url(#pathGrad)" stroke-width="1" fill="none" stroke-dasharray="4 4" style="animation:dash-flow 2s linear infinite;animation-delay:.6s"/>
-          <!-- L2→L1 connectors -->
-          <path d="M55,220 C55,265 155,280 155,320" stroke="url(#pathGrad)" stroke-width="1" fill="none" stroke-dasharray="4 4" style="animation:dash-flow 2s linear infinite;animation-delay:.1s"/>
-          <path d="M155,220 C155,260 155,280 155,320" stroke="url(#pathGrad)" stroke-width="1" fill="none" stroke-dasharray="4 4" style="animation:dash-flow 2s linear infinite;animation-delay:.4s"/>
-          <path d="M255,220 C255,265 155,280 155,320" stroke="url(#pathGrad)" stroke-width="1" fill="none" stroke-dasharray="4 4" style="animation:dash-flow 2s linear infinite;animation-delay:.7s"/>
-          <!-- L1→L0 connectors -->
-          <path d="M155,405 C155,430 55,440 55,465" stroke="url(#pathGrad)" stroke-width="1" fill="none" stroke-dasharray="4 4" style="animation:dash-flow 2s linear infinite;animation-delay:.2s"/>
-          <path d="M155,405 C155,430 155,440 155,465" stroke="url(#pathGrad)" stroke-width="1" fill="none" stroke-dasharray="4 4" style="animation:dash-flow 2s linear infinite;animation-delay:.5s"/>
-          <path d="M155,405 C155,430 255,440 255,465" stroke="url(#pathGrad)" stroke-width="1" fill="none" stroke-dasharray="4 4" style="animation:dash-flow 2s linear infinite;animation-delay:.8s"/>
-        </svg>
-
-        <!-- Layer labels & guides -->
-        <span class="topo-lbl l3">L3 — SENSORS</span>
-        <div class="topo-guide l3"></div>
-        <span class="topo-lbl l2">L2 — COGNITION</span>
-        <div class="topo-guide l2"></div>
-        <span class="topo-lbl l1">L1 — CORE</span>
-        <div class="topo-guide l1"></div>
-        <span class="topo-lbl l0">L0 — ACTUATORS</span>
-        <div class="topo-guide l0"></div>
-
-        <!-- L3 Sensor nodes -->
-        <div class="topo-layer l3">
-          <div class="tn" id="tn-mail" data-agent="mail">
-            <div class="icon">📧</div>
-            <div class="n">Mail</div>
-            <div class="s1">Idle</div>
-            <div class="s2">0 new</div>
-            <div class="prog"><i style="width:0%"></i></div>
-            <div class="tn-tip"><div class="h">MAIL SENSOR</div>Monitors Gmail inbox for new messages, classifies urgency, extracts actionable items.</div>
-          </div>
-          <div class="tn" id="tn-calendar" data-agent="calendar">
-            <div class="icon">📅</div>
-            <div class="n">Calendar</div>
-            <div class="s1">Idle</div>
-            <div class="s2">0 today</div>
-            <div class="prog"><i style="width:0%"></i></div>
-            <div class="tn-tip"><div class="h">CALENDAR SENSOR</div>Reads today's events, detects conflicts, surfaces prep needs.</div>
-          </div>
-          <div class="tn tip-l" id="tn-news" data-agent="news">
-            <div class="icon">📰</div>
-            <div class="n">News</div>
-            <div class="s1">Idle</div>
-            <div class="s2">—</div>
-            <div class="prog"><i style="width:0%"></i></div>
-            <div class="tn-tip"><div class="h">NEWS SENSOR</div>Scans configured feeds and sources for relevant industry updates.</div>
-          </div>
-        </div>
-
-        <!-- L2 Cognition nodes -->
-        <div class="topo-layer l2">
-          <div class="tn" id="tn-intel" data-agent="intel">
-            <div class="icon">🧠</div>
-            <div class="n">Intel</div>
-            <div class="s1">Idle</div>
-            <div class="s2">—</div>
-            <div class="prog"><i style="width:0%"></i></div>
-            <div class="tn-tip"><div class="h">INTEL PROCESSOR</div>Deep analysis engine — research, competitive intelligence, strategic reasoning.</div>
-          </div>
-          <div class="tn" id="tn-triage" data-agent="triage">
-            <div class="icon">⚡</div>
-            <div class="n">Triage</div>
-            <div class="s1">Idle</div>
-            <div class="s2">—</div>
-            <div class="prog"><i style="width:0%"></i></div>
-            <div class="tn-tip"><div class="h">TRIAGE ENGINE</div>Prioritizes incoming items, assigns urgency, routes to appropriate handlers.</div>
-          </div>
-          <div class="tn tip-l" id="tn-brief" data-agent="brief">
-            <div class="icon">📋</div>
-            <div class="n">Brief</div>
-            <div class="s1">Idle</div>
-            <div class="s2">—</div>
-            <div class="prog"><i style="width:0%"></i></div>
-            <div class="tn-tip"><div class="h">BRIEFING COMPOSER</div>Synthesizes sensor data into concise morning/evening briefings.</div>
-          </div>
-        </div>
-
-        <!-- L1 Core processor bar -->
-        <div class="core-bar" id="core-bar">
-          <span class="corners"></span>
-          <div class="core-head">
-            <div class="core-name">
-              <span class="pulse"></span>
-              <span class="w">A.T.L.A.S</span>
-            </div>
-            <span class="core-load mono" id="core-load">STANDBY</span>
-          </div>
-          <div class="core-sub mono" id="core-sub">Autonomous Tactical Liaison & Advisory System</div>
-          <div class="core-thought" id="core-thought">Awaiting instructions, sir.</div>
-        </div>
-
-        <!-- L0 Actuator nodes -->
-        <div class="topo-layer l0">
-          <div class="tn act" id="tn-voice" data-agent="voice">
-            <span class="live-badge">READY</span>
-            <div class="icon">🔊</div>
-            <div class="n">Voice</div>
-            <div class="s1">Idle</div>
-            <div class="s2">Kokoro</div>
-            <div class="prog"><i style="width:0%"></i></div>
-            <div class="tn-tip"><div class="h">VOICE OUTPUT</div>Text-to-speech via Kokoro — British male voice (bm_george).</div>
-          </div>
-          <div class="tn act" id="tn-actions" data-agent="actions">
-            <span class="live-badge">READY</span>
-            <div class="icon">⚙️</div>
-            <div class="n">Actions</div>
-            <div class="s1">Idle</div>
-            <div class="s2">—</div>
-            <div class="prog"><i style="width:0%"></i></div>
-            <div class="tn-tip"><div class="h">ACTION EXECUTOR</div>Executes approved actions — draft emails, create tasks, update vault.</div>
-          </div>
-          <div class="tn act tip-l" id="tn-knowledge" data-agent="knowledge">
-            <span class="live-badge">READY</span>
-            <div class="icon">📚</div>
-            <div class="n">Knowledge</div>
-            <div class="s1">Idle</div>
-            <div class="s2">Vault</div>
-            <div class="prog"><i style="width:0%"></i></div>
-            <div class="tn-tip"><div class="h">KNOWLEDGE BASE</div>Reads and writes to Obsidian vault — session handover, decision log, context files.</div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- ── CENTER COLUMN ── -->
-    <div class="center-col">
-      <div class="hero">
-        <!-- Center overlay (drill-downs) -->
-        <div class="center-overlay" id="center-overlay">
-          <div class="co-head">
-            <span id="co-title">—</span>
-            <button id="co-close" onclick="closeOverlay()">✕ CLOSE</button>
-          </div>
-          <div id="co-body"></div>
-        </div>
-
-        <!-- Greeting -->
-        <div class="greet-big">
-          <span id="greeting-tag">GOOD MORNING</span>
-          <div id="greeting-body">Welcome back, <b>sir</b>. Systems online.</div>
-        </div>
-
-        <!-- Orb -->
-        <div class="orb-wrap" id="orb-wrap">
-          <svg width="200" height="200" viewBox="0 0 200 200">
-            <defs>
-              <radialGradient id="orbGlow" cx="50%" cy="40%">
-                <stop offset="0%" stop-color="#4fd1ff" stop-opacity=".45"/>
-                <stop offset="100%" stop-color="#4fd1ff" stop-opacity="0"/>
-              </radialGradient>
-            </defs>
-            <circle cx="100" cy="100" r="70" fill="url(#orbGlow)"/>
-            <circle cx="100" cy="100" r="55" stroke="#4fd1ff" stroke-width=".7" fill="none" opacity=".35" style="animation:rotate-slow 18s linear infinite;transform-origin:center"/>
-            <circle cx="100" cy="100" r="42" stroke="#4fd1ff" stroke-width=".5" fill="none" stroke-dasharray="6 8" opacity=".25" style="animation:rotate-rev 14s linear infinite;transform-origin:center"/>
-            <circle cx="100" cy="100" r="28" stroke="#ffb547" stroke-width=".5" fill="none" stroke-dasharray="3 6" opacity=".3" style="animation:rotate-slow 10s linear infinite;transform-origin:center"/>
-            <circle cx="100" cy="100" r="6" fill="#4fd1ff" opacity=".9">
-              <animate attributeName="r" values="5;7;5" dur="2s" repeatCount="indefinite"/>
-              <animate attributeName="opacity" values=".7;1;.7" dur="2s" repeatCount="indefinite"/>
-            </circle>
-          </svg>
-        </div>
-
-        <!-- ATLAS response -->
-        <div class="atlas-say" id="atlas-say">
-          <div class="lbl"><span class="live"></span> ATLAS</div>
-          <div id="atlas-response">Standing by for your command, sir.</div>
-        </div>
-
-        <!-- Waveform -->
-        <div class="waveform" id="waveform" style="display:none"></div>
-
-        <!-- Thinking line -->
-        <div class="thinking-line" id="thinking-line" style="display:none">
-          <span class="thinking-tag">PROCESSING</span>
-          <span id="thinking-text">Analyzing...</span>
-          <span class="cursor"></span>
-        </div>
-
-        <!-- Brief strip -->
-        <div class="brief-strip" id="brief-strip"></div>
-
-        <!-- Conversation trail -->
-        <div id="trail" style="display:none"></div>
-
-        <!-- Voice input bar -->
-        <div class="voice-bar">
-          <button id="mic-btn" title="Hold to speak">🎙</button>
-          <input type="text" id="voice-in" placeholder="Type a command or say &quot;Hey ATLAS&quot;..." autocomplete="off">
-        </div>
-
-        <!-- Mode chips -->
-        <div class="mode-bar">
-          <div>
-            <button class="btn pri" onclick="sendBrief()">BRIEF ME</button>
-            <button class="btn" onclick="openCommandPalette()">CMD <span class="kbd">⌘K</span></button>
-          </div>
-          <div>
-            <button class="btn danger" id="stop-btn" onclick="stopSpeaking()" style="display:none">■ STOP</button>
-            <button class="btn amber" onclick="toggleMute()">MUTE</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- ── RIGHT COLUMN ── -->
-    <div class="right-col panel">
-      <div class="r-head">
-        <span class="t">INTERRUPTS</span>
-        <span class="c"><b id="interrupts-count">0</b> ITEMS</span>
-      </div>
-      <div class="r-tabs">
-        <button class="r-tab active" data-tab="all" onclick="switchTab('all')">ALL</button>
-        <button class="r-tab" data-tab="tasks" onclick="switchTab('tasks')">TASKS</button>
-        <button class="r-tab" data-tab="email" onclick="switchTab('email')">EMAIL</button>
-        <button class="r-tab" data-tab="news" onclick="switchTab('news')">NEWS</button>
-        <button class="r-tab" data-tab="events" onclick="switchTab('events')">EVENTS</button>
-      </div>
-      <div class="r-list" id="interrupts-list">
-        <!-- Items populated dynamically -->
-      </div>
-      <button class="r-add" onclick="addTask()">+ ADD TASK</button>
-    </div>
-  </div>
-
-  <!-- ── BOTTOM BAR ── -->
-  <div class="hud-bot">
-    <div class="metric">
-      <span class="k mono">INBOX</span>
-      <span class="v" id="bot-inbox">— <small>messages</small></span>
-    </div>
-    <div class="metric-div"></div>
-    <div class="metric">
-      <span class="k mono">SCHEDULE</span>
-      <span class="v" id="bot-sched">— <small>events today</small></span>
-    </div>
-    <div class="metric-div"></div>
-    <div class="metric">
-      <span class="k mono">TASKS</span>
-      <span class="v" id="bot-tasks">— <small>pending</small></span>
-    </div>
-    <div class="metric-div"></div>
-    <div class="metric">
-      <span class="k mono">API COST</span>
-      <span class="v" id="bot-cost">$0.00 <small>this month</small></span>
-    </div>
-    <div class="metric-div"></div>
-    <div class="val-arc">
-      <svg width="36" height="36" viewBox="0 0 36 36">
-        <circle cx="18" cy="18" r="14" fill="none" stroke="rgba(79,209,255,.15)" stroke-width="3"/>
-        <circle cx="18" cy="18" r="14" fill="none" stroke="#4fd1ff" stroke-width="3" stroke-dasharray="88" stroke-dashoffset="22" stroke-linecap="round" transform="rotate(-90 18 18)" id="arc-system"/>
-      </svg>
-      <div class="txt">
-        <span class="k mono">SYSTEM</span>
-        <span class="v" id="bot-system">OK <small>all services</small></span>
-      </div>
-    </div>
-  </div>
+  <div class="vignette"></div>
 </div>
 
 <script src="app.js"></script>

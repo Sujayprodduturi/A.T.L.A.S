@@ -1,11 +1,13 @@
 /* ═══════════════════════════════════════════════════════════
-   ATLAS v4 — Frontend Controller (app.js)
-   All fetch-based API calls, SSE streaming, DOM manipulation
+   ATLAS v5 — Frontend controller (6a design)
+   1920×1080 HUD scaled to window · all data live from backend
    ═══════════════════════════════════════════════════════════ */
 
 const API = window.location.origin;
 
-// ── AUDIO CONTEXT (Web Audio API — bypasses system-level audio processing) ──
+const COLORS = { cy: "#4fd1ff", am: "#ffb547", gr: "#3fd98a" };
+
+// ── AUDIO CONTEXT (Web Audio — bypasses system audio hooks) ──
 let _audioCtx = null;
 function getAudioContext() {
   if (!_audioCtx || _audioCtx.state === "closed") {
@@ -19,102 +21,162 @@ function getAudioContext() {
 const state = {
   conversation: [],
   muted: false,
+  mode: "ops",                    // ops | focus | evening
+  orb: "standby",                 // standby | listening | thinking | speaking
   recording: false,
   speaking: false,
   processing: false,
   activeTab: "all",
-  interrupts: [],          // unified list: {id, kind, title, meta, urgent, done, data}
+  items: [],                      // unified interrupt cards
+  agents: {},                     // registry snapshot
   unreadCount: 0,
   eventsToday: 0,
-  pendingTasks: 0,
   connectors: { gmail: "down", cal: "down", vault: "down", voice: "down" },
   mediaRecorder: null,
   audioChunks: [],
-  abortController: null,   // for cancelling in-flight chat
-  currentAudio: null,       // currently playing Audio element (for cancel)
-  ttsAborted: false,        // flag to stop queued TTS chunks
+  abortController: null,
+  currentAudio: null,
+  ttsAborted: false,
+  hoverNode: null,
 };
 
-// ── BOOT ──
+// ═══════════════════════════════════════════════════════════
+// BOOT
+// ═══════════════════════════════════════════════════════════
+
 document.addEventListener("DOMContentLoaded", () => {
+  fitStage();
+  window.addEventListener("resize", fitStage);
+
   updateClock();
   setInterval(updateClock, 1000);
-  updateGreeting();
-  initWaveform();
-  bindInputEvents();
-  checkConnectors();
-  loadInitialData();
 
-  // Listen for global stop command from Electron (Ctrl+Shift+X)
+  bindInput();
+  bindTopology();
+  setOrbState("standby");
+
+  checkConnectors();
+  loadAgents();       setInterval(loadAgents, 20000);
+  loadCost();         setInterval(loadCost, 120000);
+  loadMission();      setInterval(loadMission, 300000);
+  loadTimeline();     setInterval(loadTimeline, 300000);
+  loadVault();        setInterval(loadVault, 60000);
+  loadInterrupts();   setInterval(loadInterrupts, 300000);
+  connectWS();
+
+  // Global stop from Electron (Ctrl+Shift+X)
   if (window.atlas && window.atlas.onStop) {
     window.atlas.onStop(() => stopSpeaking());
   }
-
-  // Escape key stops ATLAS when processing or speaking
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && (state.processing || state.speaking)) {
-      stopSpeaking();
+    if (e.key === "Escape") {
+      if (document.getElementById("stage-overlay").classList.contains("on")) closeOverlay();
+      else if (state.processing || state.speaking) stopSpeaking();
     }
   });
 });
 
+// ── SCALE-TO-FIT ──
+function fitStage() {
+  const hud = document.getElementById("hud");
+  const s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+  hud.style.transform = `scale(${s})`;
+  hud.style.left = `${Math.max(0, (window.innerWidth - 1920 * s) / 2)}px`;
+  hud.style.top = `${Math.max(0, (window.innerHeight - 1080 * s) / 2)}px`;
+}
+
 // ═══════════════════════════════════════════════════════════
-// CLOCK & GREETING
+// CLOCK · GREETING · EYEBROW
 // ═══════════════════════════════════════════════════════════
+
+let _missionDay = null;
 
 function updateClock() {
   const now = new Date();
-  const opts = { weekday: "short", day: "2-digit", month: "short", year: "numeric" };
-  document.getElementById("top-date").textContent = now.toLocaleDateString("en-GB", opts).toUpperCase();
-  document.getElementById("top-time").textContent = now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const d = now.toLocaleDateString("en-GB", { weekday: "short", day: "2-digit", month: "short", year: "numeric" }).toUpperCase().replace(/,/g, " ·");
+  document.getElementById("top-date").textContent = d.replace(/\s+/g, " ");
+  document.getElementById("top-time").textContent =
+    now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+  const h = now.getHours();
+  const seg = h < 12 ? "MORNING" : h < 17 ? "AFTERNOON" : "EVENING";
+  document.getElementById("hero-eyebrow").textContent =
+    `${seg} OPS · ${now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })} IST`;
 }
+
+const NUM_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 
 function updateGreeting() {
   const h = new Date().getHours();
-  let tag, body;
-  if (h < 5)       { tag = "LATE NIGHT"; body = "Burning the midnight oil, <b>sir</b>. How can I assist?"; }
-  else if (h < 12)  { tag = "GOOD MORNING"; body = "Good morning, <b>sir</b>. Systems are online and ready."; }
-  else if (h < 17)  { tag = "GOOD AFTERNOON"; body = "Good afternoon, <b>sir</b>. What shall we work on?"; }
-  else if (h < 21)  { tag = "GOOD EVENING"; body = "Good evening, <b>sir</b>. Ready for your commands."; }
-  else              { tag = "LATE EVENING"; body = "Late evening, <b>sir</b>. Systems standing by."; }
-  document.getElementById("greeting-tag").textContent = tag;
-  document.getElementById("greeting-body").innerHTML = body;
+  const word = h < 5 ? "Late night" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+  const urgent = state.items.filter(i => i.urgent && !i.done).length;
+  const pending = state.items.filter(i => !i.done).length;
+
+  let phrase;
+  if (urgent > 0) {
+    const n = urgent < 10 ? NUM_WORDS[urgent] : urgent;
+    phrase = `${n} matter${urgent > 1 ? "s" : ""} need${urgent > 1 ? "" : "s"} you`;
+    const nextEvt = state.items.find(i => i.kind === "event" && !i.done);
+    if (nextEvt && nextEvt.shortName) phrase += ` before ${nextEvt.shortName}`;
+  } else if (pending > 0) {
+    phrase = `${pending} item${pending > 1 ? "s" : ""} on your plate, nothing urgent`;
+  } else {
+    phrase = "all clear, systems nominal";
+  }
+  document.getElementById("hero-greet").innerHTML =
+    `${word}, <b>Sujay</b> — ${escapeHtml(phrase)}.`;
 }
 
 // ═══════════════════════════════════════════════════════════
-// INPUT EVENTS
+// ORB STATE MACHINE
 // ═══════════════════════════════════════════════════════════
 
-function bindInputEvents() {
-  const input = document.getElementById("voice-in");
+const ORB_STATES = {
+  standby:   { color: COLORS.cy, tag: "STANDBY",   quote: "“Standing by for your command, sir.”", wave: false },
+  listening: { color: COLORS.gr, tag: "LISTENING", quote: "“Go ahead, Sujay — I’m listening.”",   wave: true },
+  thinking:  { color: COLORS.am, tag: "THINKING",  quote: "“One moment — cross-referencing the vault…”", wave: false },
+  speaking:  { color: COLORS.am, tag: "SPEAKING",  quote: "",                                      wave: true },
+};
 
-  // Enter to send
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      const msg = input.value.trim();
-      if (!msg) return;
-      input.value = "";
-      sendChat(msg);
-    }
-  });
+function setOrbState(name, quoteOverride) {
+  const st = ORB_STATES[name];
+  if (!st) return;
+  state.orb = name;
+  const c = st.color;
 
-  // Cmd/Ctrl+K for command palette
-  document.addEventListener("keydown", (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === "k") {
-      e.preventDefault();
-      openCommandPalette();
-    }
-    // Escape to close overlay
-    if (e.key === "Escape") {
-      closeOverlay();
-    }
-  });
+  const ring = document.getElementById("orb-ring");
+  const pulse = document.getElementById("orb-pulse");
+  const core = document.getElementById("orb-core");
+  ring.setAttribute("stroke", c);
+  pulse.setAttribute("stroke", c);
+  core.setAttribute("fill", c);
+  core.style.filter = `drop-shadow(0 0 10px ${c})`;
 
-  // Mic button — click to toggle recording
-  const mic = document.getElementById("mic-btn");
-  mic.addEventListener("click", toggleRecording);
+  const dot = document.getElementById("orb-tag-dot");
+  dot.style.background = c;
+  dot.style.boxShadow = `0 0 8px ${c}`;
+  const tag = document.getElementById("orb-tag");
+  tag.style.color = c;
+  document.getElementById("orb-tag-text").textContent = `ATLAS · ${st.tag}`;
+
+  const quote = quoteOverride || st.quote;
+  if (quote) document.getElementById("orb-quote").textContent = quote;
+
+  document.getElementById("waveform").classList.toggle("running", st.wave);
+
+  // stop button visibility
+  const stopBtn = document.getElementById("stop-btn");
+  stopBtn.style.display = (name === "thinking" || name === "speaking") ? "inline-block" : "none";
 }
+
+// Orb click drives the real pipeline
+document.addEventListener("DOMContentLoaded", () => {
+  document.getElementById("orb").addEventListener("click", () => {
+    if (state.processing || state.speaking) { stopSpeaking(); return; }
+    if (state.recording) stopRecording();
+    else startRecording();
+  });
+});
 
 // ═══════════════════════════════════════════════════════════
 // CHAT — SSE STREAMING
@@ -123,25 +185,18 @@ function bindInputEvents() {
 async function sendChat(message, route) {
   if (state.processing) return;
 
-  // Add user message to conversation
   state.conversation.push({ role: "user", content: message });
+  state.processing = true;
+  setOrbState("thinking");
+  setCoreThought(`▸ ${message.slice(0, 90)}`);
+  document.getElementById("core-load").textContent = "ACTIVE";
 
-  // Show in trail
-  addTrailMessage("user", message);
-
-  // UI → processing
-  setProcessing(true, "Analyzing your request...");
-  setTopologyThinking(["triage"]);
-  setCoreState("PROCESSING", "Routing intent...");
-
-  // Prepare request
   const body = { message, conversation: state.conversation.slice(-10) };
   if (route) body.route = route;
 
   try {
-    // Cancel any in-flight request and stop ongoing TTS
     if (state.abortController) state.abortController.abort();
-    stopSpeaking();
+    stopAudioOnly();
     state.abortController = new AbortController();
 
     const resp = await fetch(`${API}/chat`, {
@@ -150,12 +205,8 @@ async function sendChat(message, route) {
       body: JSON.stringify(body),
       signal: state.abortController.signal,
     });
+    if (!resp.ok) throw new Error(`Chat error: ${resp.status}`);
 
-    if (!resp.ok) {
-      throw new Error(`Chat error: ${resp.status}`);
-    }
-
-    // SSE stream
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let fullResponse = "";
@@ -163,31 +214,24 @@ async function sendChat(message, route) {
     let firstChunkPromise = null;
     let firstChunkSent = false;
 
-    setTopologyThinking(["intel"]);
-    setCoreState("ACTIVE", "Generating response...");
-
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
-      buffer = lines.pop(); // keep incomplete line
+      buffer = lines.pop();
 
       for (const line of lines) {
         if (!line.startsWith("data: ")) continue;
         const payload = line.slice(6).trim();
-        if (!payload) continue;
-
+        if (!payload || payload === "[DONE]") continue;
         try {
           const evt = JSON.parse(payload);
-
           if (evt.type === "text_delta") {
             fullResponse += evt.text;
-            updateResponseDisplay(fullResponse);
-            setThinkingText(evt.text);
+            // live preview in the quote line while thinking
+            setOrbState("thinking", `“${trimForQuote(fullResponse)}”`);
 
-            // Pre-fetch first TTS chunk as soon as we have a complete sentence
             if (!firstChunkSent && !state.muted && fullResponse.length > 20) {
               const sentenceEnd = fullResponse.search(/[.!?\n]\s/);
               if (sentenceEnd > 10) {
@@ -199,51 +243,54 @@ async function sendChat(message, route) {
                 }
               }
             }
-          } else if (evt.type === "intent") {
-            setCoreState("ACTIVE", `Intent: ${evt.intent} (${Math.round((evt.confidence || 0) * 100)}%)`);
-          } else if (evt.type === "done") {
-            // Stream complete
           } else if (evt.type === "error") {
             fullResponse = `Error: ${evt.message || "Unknown error"}`;
-            document.getElementById("atlas-response").textContent = fullResponse;
+            setOrbState("standby", `“${trimForQuote(fullResponse)}”`);
           }
-        } catch (_) {
-          // Skip malformed JSON
-        }
+        } catch (_) { /* skip malformed lines */ }
       }
     }
 
-    // Save assistant response
     if (fullResponse) {
       state.conversation.push({ role: "assistant", content: fullResponse });
-      addTrailMessage("assistant", fullResponse);
-
-      if (!state.muted && fullResponse) {
-        speak(stripMarkdownForSpeech(fullResponse), firstChunkPromise);
+      if (!state.muted) {
+        await speak(stripMarkdownForSpeech(fullResponse), firstChunkPromise, fullResponse);
+      } else {
+        setOrbState("standby", `“${trimForQuote(fullResponse)}”`);
       }
     }
-
   } catch (err) {
     if (err.name !== "AbortError") {
-      document.getElementById("atlas-response").textContent = `Connection error: ${err.message}`;
+      setOrbState("standby", `“Connection error: ${err.message}”`);
     }
   } finally {
-    setProcessing(false);
-    setTopologyIdle();
-    setCoreState("STANDBY", "Awaiting instructions, sir.");
+    state.processing = false;
     state.abortController = null;
+    if (!state.speaking) {
+      document.getElementById("core-load").textContent = "STANDBY";
+      if (state.orb === "thinking") setOrbState("standby");
+    }
   }
 }
 
+function trimForQuote(text) {
+  const t = stripMarkdownForSpeech(text).replace(/\s+/g, " ").trim();
+  if (t.length <= 180) return t;
+  let cut = t.lastIndexOf(". ", 170);
+  if (cut < 60) cut = t.lastIndexOf(" ", 170);
+  return t.slice(0, cut + 1).trim() + " …";
+}
+
 // ═══════════════════════════════════════════════════════════
-// VOICE — TTS & STT
+// VOICE — TTS
 // ═══════════════════════════════════════════════════════════
 
-async function speak(text, prefetchedFirstBlob) {
+async function speak(text, prefetchedFirstBlob, displayText) {
   if (state.muted || !text) return;
   state.speaking = true;
   state.ttsAborted = false;
-  updateSpeakingUI(true);
+  setOrbState("speaking", `“${trimForQuote(displayText || text)}”`);
+  setVoxBadge("SPEAKING", true);
 
   const chunks = splitIntoSpeechChunks(text);
   let nextBlobPromise = null;
@@ -251,16 +298,10 @@ async function speak(text, prefetchedFirstBlob) {
   try {
     for (let i = 0; i < chunks.length; i++) {
       if (state.ttsAborted) break;
-
-      // First chunk: use the pre-fetched blob from streaming if available
       const blobPromise = (i === 0 && prefetchedFirstBlob)
         ? prefetchedFirstBlob
         : (nextBlobPromise || fetchTTSAudio(chunks[i]));
-
-      // Pre-fetch the NEXT chunk while we play this one
-      nextBlobPromise = (i + 1 < chunks.length)
-        ? fetchTTSAudio(chunks[i + 1])
-        : null;
+      nextBlobPromise = (i + 1 < chunks.length) ? fetchTTSAudio(chunks[i + 1]) : null;
 
       const blob = await blobPromise;
       if (!blob || state.ttsAborted) break;
@@ -272,33 +313,38 @@ async function speak(text, prefetchedFirstBlob) {
 
   state.speaking = false;
   state.currentAudio = null;
-  updateSpeakingUI(false);
+  setVoxBadge("READY", false);
+  document.getElementById("core-load").textContent = "STANDBY";
+  setOrbState("standby", `“${trimForQuote(displayText || text)}”`);
 }
 
-function stopSpeaking() {
+function stopAudioOnly() {
   state.ttsAborted = true;
   if (state.currentAudio) {
     try { state.currentAudio.stop(); } catch (_) {}
     state.currentAudio = null;
   }
-  // Also abort any in-flight chat request
+  state.speaking = false;
+}
+
+function stopSpeaking() {
+  stopAudioOnly();
   if (state.abortController) {
     state.abortController.abort();
     state.abortController = null;
   }
-  state.speaking = false;
+  if (state.recording) stopRecording(true);
   state.processing = false;
-  updateSpeakingUI(false);
-  setProcessing(false);
-  setTopologyIdle();
-  setCoreState("STANDBY", "Awaiting instructions, sir.");
+  setVoxBadge("READY", false);
+  document.getElementById("core-load").textContent = "STANDBY";
+  setCoreThought("▸ Awaiting instructions, sir.");
+  setOrbState("standby");
 }
 
 function splitIntoSpeechChunks(text) {
   const sentences = text.match(/[^.!?\n]+[.!?\n]+/g) || [text];
   const chunks = [];
   let current = "";
-
   for (const s of sentences) {
     if ((current + s).length > 200 && current) {
       chunks.push(current.trim());
@@ -320,9 +366,7 @@ async function fetchTTSAudio(text) {
     });
     if (!resp.ok) return null;
     return await resp.blob();
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 function playAudioBlob(blob) {
@@ -331,17 +375,12 @@ function playAudioBlob(blob) {
       const ctx = getAudioContext();
       const arrayBuf = await blob.arrayBuffer();
       const audioBuf = await ctx.decodeAudioData(arrayBuf);
-
       const source = ctx.createBufferSource();
       source.buffer = audioBuf;
-
-      // Gain node for volume control — slight boost for clarity
       const gain = ctx.createGain();
       gain.gain.value = 1.3;
-
       source.connect(gain);
       gain.connect(ctx.destination);
-
       state.currentAudio = source;
       source.onended = () => resolve();
       source.start(0);
@@ -352,647 +391,917 @@ function playAudioBlob(blob) {
   });
 }
 
-function updateSpeakingUI(isSpeaking) {
-  const orb = document.getElementById("orb-wrap");
-  const resp = document.getElementById("atlas-response");
-  const voiceNode = document.getElementById("tn-voice");
-  const waveform = document.getElementById("waveform");
-  const stopBtn = document.getElementById("stop-btn");
-
-  if (isSpeaking) {
-    orb.classList.add("speaking");
-    resp.classList.add("speaking");
-    voiceNode?.classList.add("speaking");
-    waveform.style.display = "flex";
-    if (stopBtn) stopBtn.style.display = "inline-block";
-    const badge = voiceNode?.querySelector(".live-badge");
-    if (badge) badge.textContent = "LIVE";
-  } else {
-    orb.classList.remove("speaking");
-    resp.classList.remove("speaking");
-    voiceNode?.classList.remove("speaking");
-    waveform.style.display = "none";
-    if (stopBtn && !state.processing) stopBtn.style.display = "none";
-    const badge = voiceNode?.querySelector(".live-badge");
-    if (badge) badge.textContent = "READY";
-  }
+function setVoxBadge(text, live) {
+  const b = document.getElementById("vox-badge");
+  b.textContent = text;
+  b.classList.add("show");
+  b.classList.toggle("live", !!live);
 }
 
-async function toggleRecording() {
-  if (state.recording) {
-    stopRecording();
-  } else {
-    startRecording();
-  }
-}
+// ═══════════════════════════════════════════════════════════
+// VOICE — STT
+// ═══════════════════════════════════════════════════════════
 
 async function startRecording() {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     state.mediaRecorder = new MediaRecorder(stream);
     state.audioChunks = [];
-
     state.mediaRecorder.ondataavailable = (e) => {
       if (e.data.size > 0) state.audioChunks.push(e.data);
     };
-
     state.mediaRecorder.onstop = async () => {
       stream.getTracks().forEach(t => t.stop());
+      if (state._discardRecording) { state._discardRecording = false; return; }
       const blob = new Blob(state.audioChunks, { type: "audio/webm" });
       await transcribeAudio(blob);
     };
-
     state.mediaRecorder.start();
     state.recording = true;
     document.getElementById("mic-btn").classList.add("recording");
-    document.getElementById("mic-btn").textContent = "⏹";
-    setModeLabel("LISTENING");
+    setOrbState("listening");
   } catch (err) {
     console.error("Mic access denied:", err);
-    document.getElementById("atlas-response").textContent = "Microphone access denied. Please allow mic access.";
+    setOrbState("standby", "“Microphone access denied, sir. Please allow mic access.”");
   }
 }
 
-function stopRecording() {
+function stopRecording(discard) {
+  state._discardRecording = !!discard;
   if (state.mediaRecorder && state.mediaRecorder.state !== "inactive") {
     state.mediaRecorder.stop();
   }
   state.recording = false;
   document.getElementById("mic-btn").classList.remove("recording");
-  document.getElementById("mic-btn").textContent = "🎙";
-  setModeLabel("STANDBY");
+  if (discard) setOrbState("standby");
 }
 
 async function transcribeAudio(blob) {
-  setProcessing(true, "Transcribing audio...");
+  setOrbState("thinking", "“Transcribing…”");
   try {
     const form = new FormData();
-    form.append("file", blob, "recording.webm");
-
-    const resp = await fetch(`${API}/voice/stt`, {
-      method: "POST",
-      body: form,
-    });
-
+    form.append("audio", blob, "recording.webm");
+    const resp = await fetch(`${API}/voice/stt`, { method: "POST", body: form });
     if (!resp.ok) throw new Error("STT failed");
     const data = await resp.json();
-
     if (data.text) {
-      document.getElementById("voice-in").value = data.text;
-      // Auto-send transcribed text
+      document.getElementById("cmd-input").value = "";
       sendChat(data.text);
+    } else {
+      setOrbState("standby", "“I didn’t catch that, sir.”");
     }
   } catch (err) {
     console.error("STT error:", err);
-    document.getElementById("atlas-response").textContent = "Transcription failed. Please type your command.";
-    setProcessing(false);
+    setOrbState("standby", "“Transcription failed — please type your command.”");
   }
 }
 
 // ═══════════════════════════════════════════════════════════
-// CONNECTOR STATUS
+// INPUT BINDINGS
 // ═══════════════════════════════════════════════════════════
 
-async function checkConnectors() {
-  // Health
-  try {
-    const r = await fetch(`${API}/health`);
-    if (r.ok) updateConnector("vault", "up");
-    else updateConnector("vault", "down");
-  } catch { updateConnector("vault", "down"); }
-
-  // Gmail
-  try {
-    const r = await fetch(`${API}/gmail/unread?max_results=1`);
-    if (r.ok) updateConnector("gmail", "up");
-    else updateConnector("gmail", "warn");
-  } catch { updateConnector("gmail", "down"); }
-
-  // Calendar
-  try {
-    const r = await fetch(`${API}/calendar/today`);
-    if (r.ok) updateConnector("cal", "up");
-    else updateConnector("cal", "warn");
-  } catch { updateConnector("cal", "down"); }
-
-  // Voice (always local)
-  try {
-    const r = await fetch(`${API}/voice/voices`);
-    if (r.ok) updateConnector("voice", "up");
-    else updateConnector("voice", "warn");
-  } catch { updateConnector("voice", "down"); }
-
-  // Recheck every 60s
-  setTimeout(checkConnectors, 60000);
-}
-
-function updateConnector(name, status) {
-  state.connectors[name] = status;
-  const el = document.getElementById(`conn-${name}`);
-  if (!el) return;
-  el.className = "conn";
-  if (status === "warn") el.classList.add("warn");
-  else if (status === "down") el.classList.add("down");
-
-  // Update system arc
-  const total = Object.values(state.connectors).length;
-  const up = Object.values(state.connectors).filter(s => s === "up").length;
-  const pct = (up / total) * 100;
-  const arc = document.getElementById("arc-system");
-  if (arc) {
-    const circumference = 2 * Math.PI * 14; // ~88
-    arc.setAttribute("stroke-dashoffset", circumference * (1 - pct / 100));
-    arc.setAttribute("stroke", pct === 100 ? "#4fd1ff" : pct > 50 ? "#ffb547" : "#ff5c5c");
-  }
-  const sysText = document.getElementById("bot-system");
-  if (sysText) {
-    sysText.innerHTML = pct === 100
-      ? `OK <small>all services</small>`
-      : `${up}/${total} <small>services up</small>`;
-  }
-}
-
-// ═══════════════════════════════════════════════════════════
-// INITIAL DATA LOAD
-// ═══════════════════════════════════════════════════════════
-
-async function loadInitialData() {
-  await Promise.allSettled([
-    loadUnread(),
-    loadCalendarToday(),
-    loadBudget(),
-  ]);
-  updateBottomBar();
-}
-
-async function loadUnread() {
-  try {
-    const r = await fetch(`${API}/gmail/unread?max_results=20`);
-    if (!r.ok) return;
-    const data = await r.json();
-    state.unreadCount = data.count || 0;
-
-    // Add emails to interrupts
-    (data.messages || []).forEach((msg, i) => {
-      state.interrupts.push({
-        id: `email-${msg.id || i}`,
-        kind: "email",
-        title: msg.subject || "(No subject)",
-        meta: `From: ${msg.from || "Unknown"}`,
-        urgent: false,
-        done: false,
-        data: msg,
-      });
-    });
-
-    // Update mail sensor node
-    const mailNode = document.getElementById("tn-mail");
-    if (mailNode) {
-      mailNode.querySelector(".s2").textContent = `${state.unreadCount} new`;
+function bindInput() {
+  const input = document.getElementById("cmd-input");
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      const msg = input.value.trim();
+      if (!msg) return;
+      input.value = "";
+      sendChat(msg);
     }
-
-    renderInterrupts();
-  } catch (err) {
-    console.error("Load unread failed:", err);
-  }
-}
-
-async function loadCalendarToday() {
-  try {
-    const r = await fetch(`${API}/calendar/today`);
-    if (!r.ok) return;
-    const data = await r.json();
-    state.eventsToday = data.count || 0;
-
-    // Add events to interrupts
-    (data.events || []).forEach((evt, i) => {
-      const start = evt.start ? new Date(evt.start) : null;
-      const timeStr = start ? start.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : "All day";
-
-      state.interrupts.push({
-        id: `event-${evt.id || i}`,
-        kind: "events",
-        title: evt.summary || "(No title)",
-        meta: timeStr + (evt.location ? ` — ${evt.location}` : ""),
-        urgent: false,
-        done: false,
-        data: evt,
-      });
-    });
-
-    // Update calendar sensor node
-    const calNode = document.getElementById("tn-calendar");
-    if (calNode) {
-      calNode.querySelector(".s2").textContent = `${state.eventsToday} today`;
+  });
+  document.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+      e.preventDefault();
+      input.focus();
     }
+  });
+  document.getElementById("mic-btn").addEventListener("click", () => {
+    if (state.recording) stopRecording();
+    else startRecording();
+  });
+}
 
-    renderInterrupts();
-  } catch (err) {
-    console.error("Load calendar failed:", err);
+// ═══════════════════════════════════════════════════════════
+// MODES · MUTE
+// ═══════════════════════════════════════════════════════════
+
+function setMode(mode) {
+  state.mode = mode;
+  ["ops", "focus", "evening"].forEach(m => {
+    document.getElementById(`chip-${m}`).classList.toggle("active", m === mode);
+  });
+  document.getElementById("ops-badge-label").textContent = `${mode.toUpperCase()} MODE`;
+  if (mode === "evening") {
+    sendChat("Give me my evening digest — day recap, unresolved items, and tomorrow's top priorities. Be concise.", "freeform");
+  } else if (mode === "focus") {
+    sendChat("Entering focus mode. Hold all non-urgent interrupts and keep responses minimal until I say otherwise.", "quick_ack");
   }
 }
 
-async function loadBudget() {
+function toggleMute() {
+  state.muted = !state.muted;
+  const btn = document.getElementById("mute-btn");
+  btn.textContent = state.muted ? "UNMUTE" : "MUTE";
+  if (state.muted) stopAudioOnly();
+}
+
+// ═══════════════════════════════════════════════════════════
+// AGENT TOPOLOGY — LIVE REGISTRY
+// ═══════════════════════════════════════════════════════════
+
+async function loadAgents() {
   try {
-    const r = await fetch(`${API}/budget`);
+    const r = await fetch(`${API}/topology/live`);
     if (!r.ok) return;
     const data = await r.json();
-    const cost = data.total_cost_usd ?? 0;
-    document.getElementById("bot-cost").innerHTML = `$${cost.toFixed(2)} <small>this month</small>`;
-  } catch (err) {
-    console.error("Load budget failed:", err);
+    state.agents = data.agents || {};
+    document.getElementById("topo-count").textContent =
+      `${data.online} ONLINE · ${data.thinking} THINKING`;
+    Object.values(state.agents).forEach(applyAgentToNode);
+  } catch (err) { console.error("Agents load failed:", err); }
+}
+
+function applyAgentToNode(a) {
+  state.agents[a.id] = a;
+
+  if (a.id === "core") {
+    const bar = document.getElementById("tn-core");
+    bar.classList.toggle("thinking", a.state === "thinking");
+    if (a.detail) document.getElementById("core-load").textContent = a.detail;
+    if (a.lines && a.lines.length) setCoreThought(`▸ ${a.lines[0].replace(/^\d\d:\d\d · /, "")}`);
+    return;
+  }
+
+  const node = document.getElementById(`tn-${a.id}`);
+  if (!node) return;
+  node.classList.toggle("thinking", a.state === "thinking");
+  node.classList.toggle("standby", a.state === "standby");
+  if (a.detail) node.querySelector(".d1").textContent = a.detail;
+  if (a.sub) node.querySelector(".d2").textContent = a.sub;
+
+  const prog = node.querySelector(".prog i");
+  if (a.state === "thinking" && a.progress != null) prog.style.width = `${a.progress}%`;
+  else prog.style.width = "0%";
+
+  // amber flow overlays follow thinking states
+  const flowMap = { mail: "af-mail", news: "af-news", intel: "af-intel", brief: "af-brief" };
+  if (flowMap[a.id]) {
+    document.getElementById(flowMap[a.id]).classList.toggle("on", a.state === "thinking");
+  }
+
+  // badges for actuators (vox handled locally while speaking)
+  if (a.id === "dispatch" && a.lines) {
+    const b = node.querySelector(".badge");
+    b.textContent = "READY";
+    b.classList.add("show");
+  }
+  if (a.id === "library") {
+    const b = node.querySelector(".badge");
+    if (b.textContent) b.classList.add("show");
   }
 }
 
-function updateBottomBar() {
-  document.getElementById("bot-inbox").innerHTML = `${state.unreadCount} <small>messages</small>`;
-  document.getElementById("bot-sched").innerHTML = `${state.eventsToday} <small>events today</small>`;
-  document.getElementById("bot-tasks").innerHTML = `${state.pendingTasks} <small>pending</small>`;
+function setCoreThought(text) {
+  document.getElementById("core-thought").textContent = text;
+}
+
+// hover briefs + drill-downs
+function bindTopology() {
+  document.querySelectorAll("[data-node]").forEach(node => {
+    const id = node.dataset.node;
+    node.addEventListener("mouseenter", () => showBrief(id));
+    node.addEventListener("mouseleave", () => hideBrief());
+    node.addEventListener("click", () => openAgentDrilldown(id));
+  });
+}
+
+function showBrief(id) {
+  const a = state.agents[id];
+  if (!a) return;
+  state.hoverNode = id;
+  document.getElementById("topo-legend").classList.add("off");
+  const brief = document.getElementById("topo-brief");
+  brief.classList.add("on");
+  const title = document.getElementById("brief-title");
+  title.textContent = a.title;
+  title.classList.toggle("amber", a.state === "thinking");
+  document.getElementById("brief-body").textContent = a.brief;
+  const kv = document.getElementById("brief-kv");
+  kv.innerHTML = (a.stats || []).slice(0, 3).map(([k, v]) =>
+    `<div><div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v)}</div></div>`
+  ).join("");
+}
+
+function hideBrief() {
+  state.hoverNode = null;
+  document.getElementById("topo-legend").classList.remove("off");
+  document.getElementById("topo-brief").classList.remove("on");
+}
+
+function openAgentDrilldown(id) {
+  const a = state.agents[id];
+  if (!a) return;
+  openOverlay(
+    `${a.title} · DRILL-DOWN`,
+    a.brief,
+    (a.lines && a.lines.length) ? a.lines : ["No recent activity recorded."],
+    "DRILL-DOWN · LIVE AGENT DATA"
+  );
+}
+
+// ═══════════════════════════════════════════════════════════
+// STAGE OVERLAY
+// ═══════════════════════════════════════════════════════════
+
+function openOverlay(title, body, lines, foot) {
+  document.getElementById("ov-title").textContent = title;
+  document.getElementById("ov-body").innerHTML = typeof body === "string" ? escapeHtml(body) : "";
+  const box = document.getElementById("ov-lines");
+  box.innerHTML = (lines || []).map(l =>
+    `<div class="ov-line"><span class="b">▸</span><span class="tx">${typeof l === "string" ? escapeHtml(l) : l.html || ""}</span></div>`
+  ).join("");
+  document.getElementById("ov-foot").textContent = foot || "DRILL-DOWN · LIVE DATA";
+  document.getElementById("stage-overlay").classList.add("on");
+}
+
+function closeOverlay() {
+  document.getElementById("stage-overlay").classList.remove("on");
+}
+
+// ═══════════════════════════════════════════════════════════
+// KNOWLEDGE VAULT PANEL
+// ═══════════════════════════════════════════════════════════
+
+let _vaultFiles = [];
+
+async function loadVault() {
+  try {
+    const r = await fetch(`${API}/vault/recent`);
+    if (!r.ok) { updateConnector("vault", "down"); return; }
+    const data = await r.json();
+    _vaultFiles = data.files || [];
+    updateConnector("vault", "up");
+
+    document.getElementById("vault-count").textContent = `${data.count} ITEMS · LOCAL`;
+    document.getElementById("vault-lastwrite").textContent =
+      `LAST WRITE · ${(data.last_write || "—").toUpperCase()}`;
+
+    document.getElementById("vault-list").innerHTML = _vaultFiles.slice(0, 4).map(f => `
+      <div class="vault-item ${f.recent ? "hot" : ""}" onclick="openVaultFile('${escapeAttr(f.name)}')">
+        <span class="fi">▤</span>
+        <span class="fn">${escapeHtml(f.name)}</span>
+        <span class="fm">${escapeHtml(f.ago)}</span>
+      </div>
+    `).join("");
+  } catch (err) {
+    updateConnector("vault", "down");
+  }
+}
+
+async function openVaultFile(name) {
+  try {
+    const r = await fetch(`${API}/vault/file?path=${encodeURIComponent("08 - ATLAS/" + name)}`);
+    if (!r.ok) return;
+    const data = await r.json();
+    const lines = (data.content || "").split("\n").slice(0, 40).map(l => l || " ");
+    openOverlay(`VAULT · ${name.toUpperCase()}`, "", lines, `08 - ATLAS/${name} · FIRST 40 LINES`);
+  } catch (err) { console.error("Vault file failed:", err); }
+}
+
+function openVaultOverlay() {
+  openOverlay(
+    "KNOWLEDGE VAULT · ALL ITEMS",
+    "Local filesystem vault — everything ATLAS knows lives here, on your machine. Click a file in the panel to preview it.",
+    _vaultFiles.map(f => `${f.name} — ${f.ago}`),
+    "VAULT · LOCAL DISK"
+  );
 }
 
 // ═══════════════════════════════════════════════════════════
 // INTERRUPTS / RIGHT PANEL
 // ═══════════════════════════════════════════════════════════
 
-function renderInterrupts() {
-  const list = document.getElementById("interrupts-list");
+async function loadInterrupts() {
+  await Promise.allSettled([loadTasks(), loadUnread(), loadCalendarCards(), loadNews()]);
+  renderCards();
+  updateGreeting();
+}
+
+function upsertItem(item) {
+  const idx = state.items.findIndex(i => i.id === item.id);
+  if (idx >= 0) {
+    const existing = state.items[idx];
+    state.items[idx] = { ...item, done: existing.done };
+  } else {
+    state.items.push(item);
+  }
+}
+
+// tasks from Priorities.md top-7
+async function loadTasks() {
+  try {
+    const r = await fetch(`${API}/vault/priorities`);
+    if (!r.ok) return;
+    const data = await r.json();
+    const text = data.content || "";
+    const section = text.split(/^## /m).find(s => s.toLowerCase().startsWith("right now"));
+    if (!section) return;
+
+    const items = [...section.matchAll(/^\d+\.\s+\*\*(.+?)\*\*\s*(?:—|-)?\s*(.*)$/gm)];
+    items.slice(0, 7).forEach((m, i) => {
+      upsertItem({
+        id: `task-top7-${i}`,
+        kind: "task",
+        kick: "TASK · TOP-7",
+        when: "TODAY",
+        title: m[1].replace(/\.$/, ""),
+        meta: (m[2] || "").slice(0, 110) || "from 08 - ATLAS/Priorities.md",
+        urgent: false,
+        done: false,
+        btns: [{ label: "START FOCUS", cls: "pri", fn: `startFocusTask('task-top7-${i}')` },
+               { label: "SNOOZE", cls: "", fn: `snoozeItem('task-top7-${i}')` }],
+      });
+    });
+  } catch (err) { console.error("Tasks load failed:", err); }
+}
+
+async function loadUnread() {
+  try {
+    const r = await fetch(`${API}/gmail/unread?max_results=8`);
+    if (!r.ok) { updateConnector("gmail", "warn"); return; }
+    const data = await r.json();
+    state.unreadCount = data.count || 0;
+    updateConnector("gmail", "up");
+
+    (data.messages || []).slice(0, 6).forEach(msg => {
+      const from = (msg.from || "Unknown").replace(/<.*>/, "").trim();
+      upsertItem({
+        id: `email-${msg.id}`,
+        kind: "email",
+        kick: "EMAIL · UNREAD",
+        when: relativeWhen(msg.date),
+        title: msg.subject || "(No subject)",
+        meta: `From: ${from}`,
+        urgent: false,
+        done: false,
+        data: msg,
+        btns: [{ label: "VIEW", cls: "", fn: `viewEmail('email-${msg.id}')` },
+               { label: "REPLY", cls: "pri", fn: `replyEmail('email-${msg.id}')` },
+               { label: "MARK READ", cls: "", fn: `markRead('email-${msg.id}')` }],
+      });
+    });
+    document.getElementById("bb-inbox").innerHTML =
+      `${state.unreadCount} <small>unread</small>`;
+  } catch (err) {
+    updateConnector("gmail", "down");
+  }
+}
+
+async function loadCalendarCards() {
+  try {
+    const r = await fetch(`${API}/calendar/today`);
+    if (!r.ok) { updateConnector("cal", "warn"); return; }
+    const data = await r.json();
+    const events = data.events || [];
+    state.eventsToday = data.count || events.length;
+    updateConnector("cal", "up");
+
+    const now = new Date();
+    events.forEach(evt => {
+      const start = evt.start ? new Date(evt.start) : null;
+      if (!start) return;
+      const timeStr = evt.all_day ? "ALL DAY"
+        : start.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+      const soon = start > now && (start - now) < 90 * 60000;
+      upsertItem({
+        id: `event-${evt.id}`,
+        kind: "event",
+        kick: soon ? "EVENT · SOON" : "EVENT · TODAY",
+        when: timeStr,
+        title: evt.summary || "(No title)",
+        meta: evt.location || (evt.attendees?.length ? `${evt.attendees.length} attendees` : ""),
+        urgent: soon,
+        done: start < now && !evt.all_day,
+        shortName: (evt.summary || "").split(/[—\-·|]/)[0].trim().toLowerCase().slice(0, 20),
+        data: evt,
+        btns: [{ label: "DETAILS", cls: "", fn: `viewEvent('event-${evt.id}')` }],
+      });
+    });
+    const next = events.map(e => new Date(e.start)).filter(d => d > now).sort((a, b) => a - b)[0];
+    document.getElementById("bb-sched").innerHTML =
+      `${state.eventsToday} <small>events${next ? " · next " + next.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : ""}</small>`;
+  } catch (err) {
+    updateConnector("cal", "down");
+  }
+}
+
+async function loadNews() {
+  try {
+    const r = await fetch(`${API}/news/latest`);
+    if (!r.ok) return;
+    const data = await r.json();
+    (data.items || []).slice(0, 4).forEach(it => {
+      upsertItem({
+        id: `news-${it.url}`,
+        kind: "news",
+        kick: it.competitor ? "NEWS · COMPETITOR" : "NEWS · RELEVANT",
+        when: data.scanned_at ? relativeWhen(data.scanned_at) : "",
+        title: it.title,
+        meta: it.why || it.source,
+        urgent: it.relevance >= 0.85,
+        done: false,
+        data: it,
+        btns: [{ label: "SUMMARY", cls: it.relevance >= 0.85 ? "amber" : "", fn: `newsSummary('news-${escapeAttr(it.url)}')` },
+               { label: "OPEN", cls: "", fn: `openNews('news-${escapeAttr(it.url)}')` }],
+      });
+    });
+    // news node card counts
+    const newsNode = document.getElementById("tn-news");
+    if (newsNode && data.sources) {
+      newsNode.querySelector(".d1").textContent = `${data.sources} sources · ${data.new_24h ?? 0} new`;
+    }
+  } catch (err) { console.error("News load failed:", err); }
+}
+
+function renderCards() {
+  const list = document.getElementById("card-list");
   const tab = state.activeTab;
 
-  const filtered = tab === "all"
-    ? state.interrupts
-    : state.interrupts.filter(i => i.kind === tab);
+  const visible = state.items
+    .filter(i => !i.snoozed)
+    .filter(i => tab === "all" || i.kind === tab)
+    .sort((a, b) => (b.urgent && !b.done) - (a.urgent && !a.done));
 
-  list.innerHTML = filtered.map(item => `
-    <div class="r-item ${item.urgent ? "urgent" : ""} ${item.done ? "done" : ""}" data-id="${item.id}">
-      <div class="r-row">
-        <div class="r-check" onclick="toggleItem('${item.id}')">${item.done ? "" : ""}</div>
-        <div class="r-body">
-          <div class="rt-kind">
-            ${item.kind.toUpperCase()}
-            <span class="when">${item.data?.when || ""}</span>
+  if (!visible.length) {
+    list.innerHTML = `<div class="empty-note">Nothing here right now, sir.</div>`;
+  } else {
+    list.innerHTML = visible.map(item => `
+      <div class="card ${item.urgent && !item.done ? "urgent" : ""} ${item.done ? "done" : ""}">
+        <div class="bar"></div>
+        <div class="card-row">
+          <div class="card-check" onclick="toggleItem('${escapeAttr(item.id)}')">${item.done ? "✓" : ""}</div>
+          <div class="card-main">
+            <div class="card-kick"><span>${escapeHtml(item.kick)}</span><span class="when">${escapeHtml(item.when || "")}</span></div>
+            <div class="title">${escapeHtml(item.title)}</div>
+            ${item.meta ? `<div class="meta">${escapeHtml(item.meta)}</div>` : ""}
+            ${item.btns?.length ? `<div class="card-btns">${item.btns.map(b =>
+              `<button class="cbtn ${b.cls}" onclick="${b.fn}">${escapeHtml(b.label)}</button>`).join("")}</div>` : ""}
           </div>
-          <div class="rt-title">${escapeHtml(item.title)}</div>
-          <div class="rt-meta">${escapeHtml(item.meta)}</div>
-          ${item.kind === "email" ? `
-            <div class="r-actions">
-              <button class="btn" onclick="drillDownEmail('${item.id}')">VIEW</button>
-              <button class="btn" onclick="replyEmail('${item.id}')">REPLY</button>
-            </div>
-          ` : ""}
-          ${item.kind === "events" ? `
-            <div class="r-actions">
-              <button class="btn" onclick="drillDownEvent('${item.id}')">DETAILS</button>
-            </div>
-          ` : ""}
         </div>
       </div>
-    </div>
-  `).join("");
+    `).join("");
+  }
 
-  // Update count
-  const pending = state.interrupts.filter(i => !i.done).length;
-  document.getElementById("interrupts-count").textContent = pending;
-  state.pendingTasks = state.interrupts.filter(i => i.kind === "tasks" && !i.done).length;
-  updateBottomBar();
+  // counts
+  const pending = state.items.filter(i => !i.done && !i.snoozed);
+  const urgent = pending.filter(i => i.urgent).length;
+  document.getElementById("pn-count").innerHTML =
+    `<b>${pending.length}</b> · ${urgent} URGENT`;
+  ["all", "task", "email", "news", "event"].forEach(k => {
+    const n = k === "all" ? pending.length : pending.filter(i => i.kind === k).length;
+    document.getElementById(`tabc-${k}`).textContent = n;
+  });
 }
 
 function switchTab(tab) {
   state.activeTab = tab;
-  document.querySelectorAll(".r-tab").forEach(t => {
-    t.classList.toggle("active", t.dataset.tab === tab);
-  });
-  renderInterrupts();
+  document.querySelectorAll(".tab").forEach(t =>
+    t.classList.toggle("active", t.dataset.tab === tab));
+  renderCards();
 }
 
 function toggleItem(id) {
-  const item = state.interrupts.find(i => i.id === id);
-  if (item) {
-    item.done = !item.done;
-    renderInterrupts();
-
-    // If email, mark read on backend
-    if (item.kind === "email" && item.done && item.data?.id) {
-      fetch(`${API}/gmail/mark-read/${item.data.id}`, { method: "POST" }).catch(() => {});
-    }
+  const item = state.items.find(i => i.id === id);
+  if (!item) return;
+  item.done = !item.done;
+  renderCards();
+  updateGreeting();
+  if (item.kind === "email" && item.done && item.data?.id) {
+    fetch(`${API}/gmail/mark-read/${item.data.id}`, { method: "POST" }).catch(() => {});
   }
 }
 
-function addTask() {
+function snoozeItem(id) {
+  const item = state.items.find(i => i.id === id);
+  if (!item) return;
+  item.snoozed = true;
+  renderCards();
+  setTimeout(() => { item.snoozed = false; renderCards(); }, 60 * 60000);
+}
+
+function startFocusTask(id) {
+  const item = state.items.find(i => i.id === id);
+  if (!item) return;
+  setMode("focus");
+  sendChat(`Starting a focus block on: "${item.title}". Give me a quick plan of attack for it, then keep quiet unless something urgent comes in.`);
+}
+
+async function addTask() {
   const title = prompt("Task description:");
   if (!title) return;
-
-  state.interrupts.unshift({
-    id: `task-${Date.now()}`,
-    kind: "tasks",
+  const stamp = new Date().toISOString().slice(0, 10);
+  try {
+    await fetch(`${API}/vault/write`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        path: "08 - ATLAS/Priorities.md",
+        content: `\n- [ ] ${title} — added ${stamp} via ATLAS`,
+        mode: "append",
+      }),
+    });
+  } catch (_) {}
+  upsertItem({
+    id: `task-user-${Date.now()}`,
+    kind: "task",
+    kick: "TASK · ADDED",
+    when: "NOW",
     title,
-    meta: "Added just now",
+    meta: "Saved to Priorities.md",
     urgent: false,
     done: false,
-    data: { when: "NOW" },
+    btns: [],
   });
-  renderInterrupts();
+  renderCards();
 }
 
-// ═══════════════════════════════════════════════════════════
-// DRILL-DOWNS (CENTER OVERLAY)
-// ═══════════════════════════════════════════════════════════
-
-function openOverlay(title, html) {
-  document.getElementById("co-title").textContent = title;
-  document.getElementById("co-body").innerHTML = html;
-  document.getElementById("center-overlay").classList.add("on");
-}
-
-function closeOverlay() {
-  document.getElementById("center-overlay").classList.remove("on");
-}
-
-async function drillDownEmail(id) {
-  const item = state.interrupts.find(i => i.id === id);
+// ── card actions ──
+async function viewEmail(id) {
+  const item = state.items.find(i => i.id === id);
   if (!item?.data) return;
-
-  openOverlay("EMAIL DETAIL", "<p>Loading thread...</p>");
-
+  openOverlay(`EMAIL · ${(item.title || "").toUpperCase().slice(0, 60)}`, item.meta, ["Loading thread…"]);
   if (item.data.threadId) {
     try {
       const r = await fetch(`${API}/gmail/thread/${item.data.threadId}`);
       if (r.ok) {
         const thread = await r.json();
-        const msgs = (thread.messages || [thread]).map(m => `
-          <div style="margin-bottom:14px;padding:10px;border-left:2px solid rgba(79,209,255,.3);">
-            <div style="font:500 10px 'JetBrains Mono';color:#4fd1ff;margin-bottom:4px;">${escapeHtml(m.from || "Unknown")}</div>
-            <div style="font:400 12px/1.5 'Space Grotesk';color:#cfe6f5;">${escapeHtml(m.snippet || m.body || "")}</div>
-          </div>
-        `).join("");
-        document.getElementById("co-body").innerHTML = msgs;
+        const msgs = (thread.messages || [thread]).map(m =>
+          `${(m.from || "Unknown").replace(/<.*>/, "").trim()}: ${m.snippet || m.body || ""}`);
+        openOverlay(`EMAIL · ${(item.title || "").toUpperCase().slice(0, 60)}`, item.meta, msgs, "GMAIL · FULL THREAD");
         return;
       }
-    } catch (err) {
-      console.error("Thread fetch failed:", err);
-    }
+    } catch (_) {}
   }
-
-  document.getElementById("co-body").innerHTML = `
-    <div style="padding:10px;">
-      <div style="font:500 13px 'Space Grotesk';color:#e6f4ff;margin-bottom:8px;">${escapeHtml(item.title)}</div>
-      <div style="font:400 11px 'Space Grotesk';color:rgba(207,230,245,.7);">${escapeHtml(item.meta)}</div>
-      <div style="margin-top:12px;font:400 12px/1.5 'Space Grotesk';color:#cfe6f5;">${escapeHtml(item.data.snippet || "")}</div>
-    </div>
-  `;
+  openOverlay(`EMAIL · ${(item.title || "").toUpperCase().slice(0, 60)}`, item.meta,
+    [item.data.snippet || "(no preview available)"], "GMAIL");
 }
 
-async function replyEmail(id) {
-  const item = state.interrupts.find(i => i.id === id);
+function replyEmail(id) {
+  const item = state.items.find(i => i.id === id);
   if (!item?.data) return;
-  // Route through chat — let ATLAS draft the reply
-  sendChat(`Draft a reply to the email "${item.title}" from ${item.data.from || "the sender"}. Keep it concise and professional.`, "draft_reply");
+  closeOverlay();
+  sendChat(`Draft a reply to the email "${item.title}" from ${item.data.from || "the sender"}. Match my usual tone — concise and warm.`, "draft_reply");
 }
 
-function drillDownEvent(id) {
-  const item = state.interrupts.find(i => i.id === id);
-  if (!item?.data) return;
+function markRead(id) {
+  const item = state.items.find(i => i.id === id);
+  if (!item) return;
+  item.done = true;
+  renderCards();
+  if (item.data?.id) fetch(`${API}/gmail/mark-read/${item.data.id}`, { method: "POST" }).catch(() => {});
+}
 
+function viewEvent(id) {
+  const item = state.items.find(i => i.id === id);
+  if (!item?.data) return;
   const evt = item.data;
-  openOverlay("EVENT DETAIL", `
-    <div style="padding:10px;">
-      <div style="font:500 16px 'Space Grotesk';color:#e6f4ff;margin-bottom:12px;">${escapeHtml(evt.summary || "")}</div>
-      <div style="font:400 11px 'JetBrains Mono';color:#4fd1ff;margin-bottom:8px;">${evt.start || ""} — ${evt.end || ""}</div>
-      ${evt.location ? `<div style="font:400 11px 'Space Grotesk';color:rgba(207,230,245,.7);margin-bottom:8px;">📍 ${escapeHtml(evt.location)}</div>` : ""}
-      ${evt.description ? `<div style="margin-top:12px;font:400 12px/1.5 'Space Grotesk';color:#cfe6f5;">${escapeHtml(evt.description)}</div>` : ""}
-      ${evt.attendees?.length ? `
-        <div style="margin-top:14px;font:500 10px 'JetBrains Mono';letter-spacing:.2em;color:rgba(79,209,255,.7);margin-bottom:6px;">ATTENDEES</div>
-        ${evt.attendees.map(a => `<div style="font:400 11px 'Space Grotesk';color:rgba(207,230,245,.7);">${escapeHtml(a.name || a.email)} — ${a.response}</div>`).join("")}
-      ` : ""}
-    </div>
-  `);
+  const lines = [
+    `${evt.start || ""} → ${evt.end || ""}`,
+    evt.location ? `Location: ${evt.location}` : null,
+    evt.description ? evt.description.slice(0, 200) : null,
+    ...(evt.attendees || []).map(a => `${a.name || a.email} — ${a.response}`),
+  ].filter(Boolean);
+  openOverlay(`EVENT · ${(evt.summary || "").toUpperCase().slice(0, 60)}`, "", lines, "GOOGLE CALENDAR");
+}
+
+function newsSummary(id) {
+  const item = state.items.find(i => i.id === id);
+  if (!item?.data) return;
+  sendChat(`Summarize this news item and what it means for Cureo's positioning: "${item.data.title}" (${item.data.source}). ${item.data.why || ""}`);
+}
+
+function openNews(id) {
+  const item = state.items.find(i => i.id === id);
+  if (item?.data?.url) window.open(item.data.url, "_blank");
 }
 
 // ═══════════════════════════════════════════════════════════
-// TOPOLOGY NODE STATES
+// TIMELINE
 // ═══════════════════════════════════════════════════════════
 
-function setTopologyThinking(agentNames) {
-  // Reset all
-  document.querySelectorAll(".tn").forEach(n => {
-    n.classList.remove("thinking");
-    const s1 = n.querySelector(".s1");
-    if (s1) s1.textContent = "Idle";
-    const prog = n.querySelector(".prog i");
-    if (prog) prog.style.width = "0%";
-  });
+let _tlDeadlines = [];
 
-  // Activate specified
-  agentNames.forEach(name => {
-    const node = document.getElementById(`tn-${name}`);
-    if (node) {
-      node.classList.add("thinking");
-      const s1 = node.querySelector(".s1");
-      if (s1) s1.textContent = "Active";
-      const prog = node.querySelector(".prog i");
-      if (prog) {
-        prog.style.width = "0%";
-        animateProgress(prog);
+async function loadTimeline() {
+  try {
+    const r = await fetch(`${API}/timeline/today`);
+    if (!r.ok) return;
+    const data = await r.json();
+    const strip = document.getElementById("tl-strip");
+
+    strip.querySelectorAll(".tl-block, .tl-deadline").forEach(el => el.remove());
+    _tlDeadlines = [];
+
+    (data.blocks || []).forEach(b => {
+      if (b.kind === "deadline") {
+        const d = document.createElement("div");
+        d.className = "tl-deadline";
+        d.style.left = `${b.left_pct}%`;
+        d.title = `${b.label} · ${b.time}`;
+        strip.appendChild(d);
+        _tlDeadlines.push(b);
+      } else {
+        const el = document.createElement("div");
+        el.className = `tl-block ${b.kind}`;
+        el.style.left = `${b.left_pct}%`;
+        el.style.width = `${b.width_pct}%`;
+        el.title = `${b.label} · ${b.time}`;
+        el.textContent = b.kind === "focus" ? "FOCUS"
+          : (b.width_pct > 4 ? b.label.toUpperCase().slice(0, 10) : "");
+        strip.appendChild(el);
       }
-    }
-  });
+    });
+
+    const c = data.counts || {};
+    document.getElementById("tl-summary").textContent =
+      `${c.events || 0} EVENTS · ${c.focus || 0} FOCUS BLOCKS · ${c.deadlines || 0} DEADLINES`;
+
+    renderTimelineLabels();
+  } catch (err) { console.error("Timeline load failed:", err); }
 }
 
-function setTopologyIdle() {
-  document.querySelectorAll(".tn").forEach(n => {
-    n.classList.remove("thinking");
-    const s1 = n.querySelector(".s1");
-    if (s1) s1.textContent = "Idle";
-    const prog = n.querySelector(".prog i");
-    if (prog) prog.style.width = "0%";
-  });
+function renderTimelineLabels() {
+  const box = document.getElementById("tl-labels");
+  const now = new Date();
+  const nowPct = Math.max(0, Math.min(100, ((now.getHours() + now.getMinutes() / 60) - 6) / 18 * 100));
+
+  const taken = [nowPct, ..._tlDeadlines.map(d => d.left_pct)];
+  const hourLabels = [6, 9, 12, 15, 18, 21, 24].map(h => {
+    const pct = (h - 6) / 18 * 100;
+    if (taken.some(t => Math.abs(t - pct) < 4)) return "";
+    const cls = h === 6 ? "h0" : h === 24 ? "h24" : "";
+    const style = (h === 6 || h === 24) ? "" : `style="left:${pct}%"`;
+    return `<span class="${cls}" ${style}>${String(h).padStart(2, "0")}</span>`;
+  }).join("");
+
+  const deadlineLabels = _tlDeadlines.map(d =>
+    `<span class="warn" style="left:${d.left_pct}%">⚠ ${d.time}</span>`).join("");
+
+  box.innerHTML = `${hourLabels}<span class="now" style="left:${nowPct}%">NOW</span>${deadlineLabels}`;
+  document.getElementById("tl-now").style.left = `${nowPct}%`;
 }
 
-function animateProgress(el) {
-  let width = 0;
-  const interval = setInterval(() => {
-    width += Math.random() * 15;
-    if (width >= 100) {
-      el.style.width = "100%";
-      clearInterval(interval);
+setInterval(renderTimelineLabels, 60000);
+
+// ═══════════════════════════════════════════════════════════
+// BOTTOM BAR — COST · MISSION · SYSTEM
+// ═══════════════════════════════════════════════════════════
+
+async function loadCost() {
+  try {
+    const r = await fetch(`${API}/metrics/cost`);
+    if (!r.ok) return;
+    const data = await r.json();
+
+    document.getElementById("bb-cost").innerHTML =
+      `$${(data.month_total || 0).toFixed(2)} <small>this month</small>`;
+
+    const trend = document.getElementById("bb-trend");
+    if (data.trend_pct != null) {
+      trend.classList.add("show");
+      trend.classList.toggle("down", data.trend_pct < 0);
+      trend.textContent = `${data.trend_pct >= 0 ? "↗ +" : "↘ "}${data.trend_pct}%`;
     } else {
-      el.style.width = width + "%";
+      trend.classList.remove("show");
     }
-  }, 300);
+
+    // sparkline
+    const series = data.daily || [];
+    const max = Math.max(0.01, ...series.map(p => p.total));
+    const pts = series.map((p, i) => {
+      const x = series.length > 1 ? (i / (series.length - 1)) * 180 : 180;
+      const y = 26 - (p.total / max) * 20;
+      return [x, y];
+    });
+    if (pts.length) {
+      document.getElementById("spark-line").setAttribute("points",
+        pts.map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" "));
+      document.getElementById("spark-area").setAttribute("d",
+        `M ${pts.map(p => `${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(" L ")} L 180 28 L 0 28 Z`);
+      const last = pts[pts.length - 1];
+      const dot = document.getElementById("spark-dot");
+      dot.setAttribute("cx", last[0].toFixed(1));
+      dot.setAttribute("cy", last[1].toFixed(1));
+    }
+
+    // per-model split
+    const split = (data.split || []).slice(0, 2);
+    split.push({ model: "TTS", cost: 0 });  // Kokoro is local — always $0
+    document.getElementById("bb-split").innerHTML = split.map(s =>
+      `<span>${escapeHtml(s.model)} · <b>$${s.cost.toFixed(2)}</b></span>`).join("");
+  } catch (err) { console.error("Cost load failed:", err); }
+}
+
+async function loadMission() {
+  try {
+    const r = await fetch(`${API}/metrics/mission`);
+    if (!r.ok) return;
+    const m = await r.json();
+    _missionDay = m.day;
+
+    document.getElementById("top-day").textContent =
+      `DAY ${m.day} / ${m.total_days} · WK ${m.week}`;
+
+    // mission ring — fills as days elapse
+    const circ = 138.2;
+    document.getElementById("ring-mission").setAttribute(
+      "stroke-dashoffset", (circ * (1 - m.day / m.total_days)).toFixed(1));
+    document.getElementById("ring-mission-text").textContent = `D-${m.d_minus}`;
+    document.getElementById("bb-mission").innerHTML =
+      `${m.on_track ? "On track" : "Behind"} <small>· ${m.day}/${m.total_days} elapsed</small>`;
+
+    // validation ring
+    const v = m.validation;
+    document.getElementById("ring-validation").setAttribute(
+      "stroke-dashoffset", (circ * (1 - (v.done / Math.max(1, v.target)))).toFixed(1));
+    document.getElementById("ring-validation-text").textContent = `${v.done}/${v.target}`;
+    document.getElementById("bb-validation").innerHTML =
+      `Interviews <small>· ${v.scheduled} scheduled</small>`;
+
+    // decisions
+    const d = m.decisions;
+    document.getElementById("bb-decisions").innerHTML =
+      `${d.open} <small>${d.urgent ? `· ${d.urgent} urgent` : ""}</small>`;
+  } catch (err) { console.error("Mission load failed:", err); }
 }
 
 // ═══════════════════════════════════════════════════════════
-// CORE PROCESSOR BAR
+// CONNECTORS · SYSTEM HEALTH
 // ═══════════════════════════════════════════════════════════
 
-function setCoreState(loadText, subText) {
-  document.getElementById("core-load").textContent = loadText;
-  document.getElementById("core-sub").textContent = subText;
+async function checkConnectors() {
+  try {
+    const r = await fetch(`${API}/health`);
+    updateConnector("vault", r.ok ? "up" : "down");
+  } catch { updateConnector("vault", "down"); }
+
+  try {
+    const r = await fetch(`${API}/voice/voices`);
+    updateConnector("voice", r.ok ? "up" : "warn");
+  } catch { updateConnector("voice", "down"); }
+
+  // gmail/cal are checked by their data loads
+  setTimeout(checkConnectors, 60000);
 }
 
-// ═══════════════════════════════════════════════════════════
-// PROCESSING STATE
-// ═══════════════════════════════════════════════════════════
+function updateConnector(name, status) {
+  state.connectors[name] = status;
+  const el = document.getElementById(`up-${name === "cal" ? "cal" : name}`);
+  if (el) {
+    el.classList.remove("warn", "down");
+    if (status === "warn") el.classList.add("warn");
+    else if (status === "down") el.classList.add("down");
+  }
 
-function setProcessing(isProcessing, text) {
-  state.processing = isProcessing;
-  const thinkLine = document.getElementById("thinking-line");
-  const modeLabel = document.getElementById("mode-label");
-  const stopBtn = document.getElementById("stop-btn");
-
-  if (isProcessing) {
-    thinkLine.style.display = "block";
-    setThinkingText(text || "Processing...");
-    modeLabel.textContent = "ACTIVE";
-    if (stopBtn) stopBtn.style.display = "inline-block";
+  const vals = Object.values(state.connectors);
+  const up = vals.filter(s => s === "up").length;
+  const sysDot = document.getElementById("sys-dot");
+  const sysText = document.getElementById("sys-text");
+  const sysSub = document.getElementById("sys-sub");
+  sysDot.classList.remove("warn", "down");
+  if (up === vals.length) {
+    sysText.textContent = "OK";
+    sysSub.textContent = "all services";
   } else {
-    thinkLine.style.display = "none";
-    modeLabel.textContent = "STANDBY";
-    if (stopBtn) stopBtn.style.display = "none";
+    sysText.textContent = `${up}/${vals.length}`;
+    sysSub.textContent = "services up";
+    sysDot.classList.add(up > vals.length / 2 ? "warn" : "down");
   }
 }
 
-function setThinkingText(text) {
-  const el = document.getElementById("thinking-text");
-  if (el && text) el.textContent = text;
-}
-
-function setModeLabel(text) {
-  document.getElementById("mode-label").textContent = text;
-}
+// AGENTS uplink dot follows registry thinking state
+setInterval(() => {
+  const anyThinking = Object.values(state.agents).some(a => a.state === "thinking");
+  const el = document.getElementById("up-agents");
+  el.classList.toggle("warn", anyThinking);
+}, 5000);
 
 // ═══════════════════════════════════════════════════════════
-// CONVERSATION TRAIL
+// WEBSOCKET — LIVE PUSH
 // ═══════════════════════════════════════════════════════════
 
-function addTrailMessage(role, text) {
-  const trail = document.getElementById("trail");
-  trail.style.display = "flex";
+function connectWS() {
+  try {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const ws = new WebSocket(`${proto}://${location.host}/ws`);
 
-  const div = document.createElement("div");
-  div.style.cssText = `
-    font: 400 11px/1.5 'Space Grotesk';
-    color: ${role === "user" ? "rgba(207,230,245,.7)" : "#4fd1ff"};
-    padding: 4px 0;
-    border-bottom: 1px solid rgba(79,209,255,.08);
-  `;
-
-  const prefix = role === "user" ? "▸ YOU: " : "▸ ATLAS: ";
-  const truncated = text.length > 120 ? text.slice(0, 120) + "..." : text;
-  div.textContent = prefix + truncated;
-  trail.appendChild(div);
-
-  // Keep last 6 messages
-  while (trail.children.length > 6) {
-    trail.removeChild(trail.firstChild);
-  }
-
-  trail.scrollTop = trail.scrollHeight;
-}
-
-// ═══════════════════════════════════════════════════════════
-// WAVEFORM
-// ═══════════════════════════════════════════════════════════
-
-function initWaveform() {
-  const wf = document.getElementById("waveform");
-  for (let i = 0; i < 24; i++) {
-    const bar = document.createElement("i");
-    bar.style.animationDelay = `${i * 0.05}s`;
-    bar.style.height = "20px";
-    wf.appendChild(bar);
+    ws.onmessage = (e) => {
+      try {
+        const msg = JSON.parse(e.data);
+        if (msg.event === "agent_update") {
+          applyAgentToNode(msg.data);
+        } else if (msg.event === "interrupt") {
+          handleInterrupt(msg.data);
+        }
+      } catch (_) {}
+    };
+    ws.onclose = () => setTimeout(connectWS, 5000);
+    ws.onerror = () => ws.close();
+  } catch (_) {
+    setTimeout(connectWS, 10000);
   }
 }
 
-// ═══════════════════════════════════════════════════════════
-// BRIEF ME
-// ═══════════════════════════════════════════════════════════
-
-function sendBrief() {
-  sendChat("Give me a brief. Summarize my inbox, today's calendar, and any pending tasks. Be concise.", "brief");
-}
-
-// ═══════════════════════════════════════════════════════════
-// COMMAND PALETTE
-// ═══════════════════════════════════════════════════════════
-
-function openCommandPalette() {
-  const commands = [
-    { label: "Brief Me", desc: "Morning briefing — inbox, calendar, tasks", action: () => sendBrief() },
-    { label: "Check Email", desc: "Scan inbox for new messages", action: () => sendChat("Check my email inbox and summarize what's new.", "email_check") },
-    { label: "Today's Schedule", desc: "Show today's calendar events", action: () => sendChat("What's on my calendar today?", "calendar") },
-    { label: "Sync Vault", desc: "Refresh vault context", action: () => sendChat("Sync and refresh vault context.", "sync") },
-    { label: "System Status", desc: "Check all connector status", action: () => sendChat("Give me a system status report.", "status") },
-    { label: "Add Task", desc: "Add a new task to the list", action: () => addTask() },
-  ];
-
-  const html = commands.map((cmd, i) => `
-    <div style="padding:10px 14px;border:1px solid rgba(79,209,255,.14);margin-bottom:6px;border-radius:2px;cursor:pointer;transition:all .15s;"
-         onmouseover="this.style.borderColor='#4fd1ff';this.style.background='rgba(79,209,255,.08)'"
-         onmouseout="this.style.borderColor='rgba(79,209,255,.14)';this.style.background='transparent'"
-         onclick="closeOverlay();window._cmdActions[${i}]()">
-      <div style="font:500 12px 'Space Grotesk';color:#e6f4ff;">${cmd.label}</div>
-      <div style="font:400 10px 'JetBrains Mono';color:rgba(207,230,245,.5);margin-top:3px;">${cmd.desc}</div>
-    </div>
-  `).join("");
-
-  window._cmdActions = commands.map(c => c.action);
-  openOverlay("COMMAND PALETTE", html);
-}
-
-// ═══════════════════════════════════════════════════════════
-// MUTE TOGGLE
-// ═══════════════════════════════════════════════════════════
-
-function toggleMute() {
-  state.muted = !state.muted;
-  const btn = document.querySelector(".btn.amber");
-  if (btn) {
-    btn.textContent = state.muted ? "UNMUTE" : "MUTE";
-    btn.style.opacity = state.muted ? "1" : "";
-  }
-
-  if (state.muted) {
-    sendChat("Muting voice output.", "mute");
-  }
-}
-
-// ═══════════════════════════════════════════════════════════
-// UTILITY
-// ═══════════════════════════════════════════════════════════
-
-function updateResponseDisplay(text) {
-  const el = document.getElementById("atlas-response");
-  if (text.length <= 300) {
-    el.textContent = text;
+function handleInterrupt(data) {
+  if (data.type === "email") {
+    upsertItem({
+      id: `email-${data.id}`,
+      kind: "email",
+      kick: "EMAIL · NEW",
+      when: "JUST NOW",
+      title: data.title,
+      meta: `From: ${(data.subtitle || "").replace(/<.*>/, "").trim()}`,
+      urgent: data.priority === "high",
+      done: false,
+      data: { id: data.id, from: data.subtitle, subject: data.title },
+      btns: [{ label: "VIEW", cls: "", fn: `viewEmail('email-${data.id}')` },
+             { label: "REPLY", cls: "pri", fn: `replyEmail('email-${data.id}')` },
+             { label: "MARK READ", cls: "", fn: `markRead('email-${data.id}')` }],
+    });
+  } else if (data.type === "calendar") {
+    upsertItem({
+      id: `event-${data.id}`,
+      kind: "event",
+      kick: "EVENT · SOON",
+      when: data.subtitle || "",
+      title: data.title,
+      meta: "Starting within the hour",
+      urgent: true,
+      done: false,
+      data: { id: data.id, summary: data.title },
+      btns: [],
+    });
+  } else if (data.type === "news") {
+    upsertItem({
+      id: `news-${data.id}`,
+      kind: "news",
+      kick: data.competitor ? "NEWS · COMPETITOR" : "NEWS · RELEVANT",
+      when: "JUST NOW",
+      title: data.title,
+      meta: data.subtitle || data.source || "",
+      urgent: data.priority === "high",
+      done: false,
+      data: { title: data.title, url: data.url, source: data.source, why: data.subtitle },
+      btns: [{ label: "SUMMARY", cls: data.priority === "high" ? "amber" : "", fn: `newsSummary('news-${escapeAttr(data.id)}')` },
+             { label: "OPEN", cls: "", fn: `openNews('news-${escapeAttr(data.id)}')` }],
+    });
+  } else {
     return;
   }
-  // For longer text, show first ~280 chars, cut at a sentence or line boundary
-  let cut = text.lastIndexOf(". ", 280);
-  if (cut < 100) cut = text.lastIndexOf("\n", 280);
-  if (cut < 100) cut = text.lastIndexOf(" ", 280);
-  if (cut < 100) cut = 280;
-  el.textContent = text.substring(0, cut + 1).trim() + " ...";
+  renderCards();
+  updateGreeting();
+}
+
+// ═══════════════════════════════════════════════════════════
+// UTILITIES
+// ═══════════════════════════════════════════════════════════
+
+function relativeWhen(dateStr) {
+  if (!dateStr) return "";
+  const d = new Date(dateStr);
+  if (isNaN(d)) return "";
+  const mins = Math.floor((Date.now() - d.getTime()) / 60000);
+  if (mins < 1) return "JUST NOW";
+  if (mins < 60) return `${mins}m AGO`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h AGO`;
+  return `${Math.floor(hours / 24)}d AGO`;
 }
 
 function stripMarkdownForSpeech(text) {
   return text
-    .replace(/\*\*(.+?)\*\*/g, "$1")   // **bold**
-    .replace(/\*(.+?)\*/g, "$1")        // *italic*
-    .replace(/__(.+?)__/g, "$1")        // __bold__
-    .replace(/_(.+?)_/g, "$1")          // _italic_
-    .replace(/~~(.+?)~~/g, "$1")        // ~~strikethrough~~
-    .replace(/`(.+?)`/g, "$1")          // `code`
-    .replace(/^#{1,6}\s+/gm, "")        // # headings
-    .replace(/^[-*+]\s+/gm, "")         // - bullet lists
-    .replace(/^\d+\.\s+/gm, "")         // 1. numbered lists
-    .replace(/\[(.+?)\]\(.+?\)/g, "$1") // [links](url)
-    .replace(/^>\s+/gm, "")             // > blockquotes
-    .replace(/---+/g, "")               // horizontal rules
-    .replace(/\n{3,}/g, "\n\n")         // collapse excess newlines
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/\*(.+?)\*/g, "$1")
+    .replace(/__(.+?)__/g, "$1")
+    .replace(/_(.+?)_/g, "$1")
+    .replace(/~~(.+?)~~/g, "$1")
+    .replace(/`(.+?)`/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^[-*+]\s+/gm, "")
+    .replace(/^\d+\.\s+/gm, "")
+    .replace(/\[(.+?)\]\(.+?\)/g, "$1")
+    .replace(/^>\s+/gm, "")
+    .replace(/---+/g, "")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
 
 function escapeHtml(str) {
   if (!str) return "";
-  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function escapeAttr(str) {
+  return String(str).replace(/'/g, "\\'").replace(/"/g, "&quot;");
 }

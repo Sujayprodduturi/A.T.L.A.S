@@ -53,6 +53,52 @@ async def get_session_handover():
     return {"path": "00 - Context/Session Handover.md", "content": content}
 
 
+@router.get("/recent")
+async def get_recent():
+    """Most recently modified ATLAS-brain files — feeds the vault panel."""
+    import config
+    from datetime import datetime, timezone
+
+    brain = config.ATLAS_BRAIN_DIR
+    if not brain.exists():
+        return {"files": [], "count": 0, "last_write": None}
+
+    files = []
+    for p in brain.glob("*.md"):
+        if p.name == "README.md":
+            continue
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            continue
+        files.append({"name": p.name, "mtime": mtime})
+
+    files.sort(key=lambda f: -f["mtime"])
+    now = datetime.now(timezone.utc).timestamp()
+
+    def ago(ts: float) -> str:
+        mins = int((now - ts) / 60)
+        if mins < 1:
+            return "just now"
+        if mins < 60:
+            return f"{mins}m ago"
+        hours = mins // 60
+        if hours < 24:
+            return f"{hours}h ago"
+        return f"{hours // 24}d ago"
+
+    out = [
+        {
+            "name": f["name"],
+            "ago": ago(f["mtime"]),
+            "recent": (now - f["mtime"]) < 3600,  # highlight if edited < 1h
+        }
+        for f in files[:6]
+    ]
+    last_write = ago(files[0]["mtime"]) if files else None
+    return {"files": out, "count": len(files), "last_write": last_write}
+
+
 @router.get("/file")
 async def get_file(path: str = Query(..., description="Relative path from vault root")):
     content = vault_service.read_file(path)

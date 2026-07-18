@@ -157,7 +157,14 @@ async def chat(req: ChatRequest):
     messages.append({"role": "user", "content": req.message})
 
     # Step 4: Stream response
+    from services.agent_registry import registry
+
     async def generate():
+        registry.update(
+            "core", state="thinking", progress=20,
+            detail="REASONING",
+            line=f"Thread · {req.message[:70]}",
+        )
         try:
             # Send intent classification first (if we did one)
             if intent_info:
@@ -171,7 +178,15 @@ async def chat(req: ChatRequest):
             ):
                 yield f"data: {json.dumps(chunk)}\n\n"
 
+            registry.update(
+                "core", state="online", detail="STANDBY",
+                stats=[["MODEL", "Sonnet 5 + Haiku 4.5"],
+                       ["LAST INTENT", (intent_info or {}).get("intent", route or "freeform")],
+                       ["PLAN", "API"]],
+            )
+
         except Exception as e:
+            registry.update("core", state="online", detail="STANDBY")
             error_msg = str(e)
             logger.error("Chat stream failed: %s", error_msg)
 

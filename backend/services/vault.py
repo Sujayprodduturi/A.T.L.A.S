@@ -219,6 +219,11 @@ def write_file(relative_path: str, content: str, mode: str = "append") -> bool:
         # Invalidate cache so next read picks up new content
         _cache.invalidate(full_path)
         logger.info("Wrote to %s (mode=%s)", relative_path, mode)
+        try:
+            from services.agent_registry import registry
+            registry.update("library", line=f"Wrote {Path(relative_path).name} ({mode})")
+        except Exception:
+            pass
         return True
     except Exception as e:
         logger.error("Write failed for %s: %s", relative_path, e)

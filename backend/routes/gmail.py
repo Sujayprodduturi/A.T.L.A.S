@@ -59,8 +59,11 @@ async def create_draft(req: DraftRequest):
 @router.post("/send")
 async def send_email(req: SendRequest):
     """Send an email. Requires explicit confirmation from frontend."""
+    from services.agent_registry import registry
     try:
-        return await gmail_client.send_email(req.to, req.subject, req.body)
+        result = await gmail_client.send_email(req.to, req.subject, req.body)
+        registry.update("dispatch", line=f"Sent mail → {req.to}: {req.subject[:40]}")
+        return result
     except Exception as e:
         logger.error("Gmail send failed: %s", e)
         raise HTTPException(500, f"Gmail error: {e}")
@@ -69,8 +72,10 @@ async def send_email(req: SendRequest):
 @router.post("/mark-read/{message_id}")
 async def mark_read(message_id: str):
     """Mark a message as read."""
+    from services.agent_registry import registry
     try:
         await gmail_client.mark_read(message_id)
+        registry.update("dispatch", line="Marked message read")
         return {"ok": True, "messageId": message_id}
     except Exception as e:
         logger.error("Gmail mark-read failed: %s", e)

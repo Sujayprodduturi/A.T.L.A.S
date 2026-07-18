@@ -86,6 +86,15 @@ Under 150 words.
 }
 
 
+# Which topology node each task lights up while running
+_TASK_AGENT = {
+    "morning_brief": "brief",
+    "evening_digest": "brief",
+    "inbox_triage": "triage",
+    "news_scan": "intel",
+}
+
+
 async def run_task(task_name: str) -> dict:
     """Run a named scheduled task and return the result.
 
@@ -96,6 +105,14 @@ async def run_task(task_name: str) -> dict:
         available = ", ".join(TASK_PROMPTS.keys())
         raise ValueError(f"Unknown task '{task_name}'. Available: {available}")
 
+    from services.agent_registry import registry
+    agent_id = _TASK_AGENT.get(task_name)
+
+    if agent_id:
+        registry.update(agent_id, state="thinking", progress=10,
+                        detail=task_name.replace("_", " ").upper(),
+                        line=f"Running {task_name.replace('_', ' ')}")
+
     # Build context
     vault_context = _build_vault_context()
     now = datetime.now()
@@ -105,13 +122,32 @@ async def run_task(task_name: str) -> dict:
         time=now.strftime("%I:%M %p IST"),
     )
 
+    if agent_id:
+        registry.update(agent_id, progress=40)
+
     # Run through Sonnet (freeform route for reasoning quality)
-    result = await llm.complete(
-        messages=[{"role": "user", "content": prompt}],
-        system="You are ATLAS — Sujay's personal AI operations agent. Be concise and actionable.",
-        route="freeform",
-        max_tokens=1024,
-    )
+    try:
+        result = await llm.complete(
+            messages=[{"role": "user", "content": prompt}],
+            system="You are ATLAS — Sujay's personal AI operations agent. Be concise and actionable.",
+            route="freeform",
+            max_tokens=1024,
+        )
+    except Exception:
+        if agent_id:
+            registry.update(agent_id, state="standby", detail="FAILED",
+                            line=f"{task_name} failed")
+        raise
+
+    if agent_id:
+        registry.update(
+            agent_id, state="online", detail="ONLINE",
+            sub=f"last · {now.strftime('%H:%M')}",
+            stats=[["LAST RUN", now.strftime("%H:%M")],
+                   ["TOKENS", str(result["input_tokens"] + result["output_tokens"])],
+                   ["MODEL", "Sonnet 5"]],
+            line=f"{task_name.replace('_', ' ')} completed",
+        )
 
     logger.info(
         "Task '%s' completed: %d tokens, model=%s",

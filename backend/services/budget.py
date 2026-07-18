@@ -1,6 +1,7 @@
 """ATLAS v4 — Monthly token spend tracker.
 
-Tracks cumulative input/output tokens per model per calendar month.
+Tracks cumulative input/output tokens per model per calendar month,
+plus per-day aggregates for the last 14 days (7-day sparkline).
 Persists to .budget/current_month.json. Warns at configurable threshold.
 No hard stop — warning only.
 """
@@ -48,12 +49,21 @@ class BudgetTracker:
             except (json.JSONDecodeError, KeyError):
                 pass
 
-        # New month or corrupted file
+        # New month or corrupted file — preserve daily history across rollover
+        old_days = {}
+        if self._file.exists():
+            try:
+                raw = json.loads(self._file.read_text(encoding="utf-8"))
+                old_days = raw.get("days", {})
+            except (json.JSONDecodeError, KeyError):
+                pass
+
         self._data = {
             "month": current_month,
             "models": {},
             "total_cost_usd": 0.0,
             "warning_triggered": False,
+            "days": old_days,
         }
         self._save()
 
@@ -81,6 +91,7 @@ class BudgetTracker:
                     "models": {},
                     "total_cost_usd": 0.0,
                     "warning_triggered": False,
+                    "days": self._data.get("days", {}),
                 }
 
             # Update model-level stats
@@ -100,6 +111,16 @@ class BudgetTracker:
 
             self._data["total_cost_usd"] += cost
             total = self._data["total_cost_usd"]
+
+            # Per-day aggregates (kept 14 days for the 7-day sparkline)
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            days = self._data.setdefault("days", {})
+            day = days.setdefault(today, {"total": 0.0, "models": {}})
+            day["total"] += cost
+            day["models"][model] = day["models"].get(model, 0.0) + cost
+            if len(days) > 14:
+                for stale in sorted(days.keys())[:-14]:
+                    days.pop(stale, None)
 
             # Check warning threshold
             if total >= config.MONTHLY_BUDGET_WARNING and not self._data["warning_triggered"]:
@@ -131,6 +152,36 @@ class BudgetTracker:
                     for model, stats in self._data.get("models", {}).items()
                 },
             }
+
+    def get_daily_series(self, n: int = 7) -> dict:
+        """Return last-n-days spend series plus trend vs the n days before."""
+        from datetime import timedelta
+
+        with self._lock:
+            days = dict(self._data.get("days", {}))
+
+        today = datetime.now(timezone.utc).date()
+        series = []
+        for i in range(n - 1, -1, -1):
+            d = (today - timedelta(days=i)).strftime("%Y-%m-%d")
+            entry = days.get(d, {"total": 0.0, "models": {}})
+            series.append({
+                "date": d,
+                "total": round(entry.get("total", 0.0), 4),
+                "models": {m: round(c, 4) for m, c in entry.get("models", {}).items()},
+            })
+
+        window = sum(p["total"] for p in series)
+        prev_window = 0.0
+        for i in range(2 * n - 1, n - 1, -1):
+            d = (today - timedelta(days=i)).strftime("%Y-%m-%d")
+            prev_window += days.get(d, {}).get("total", 0.0)
+
+        trend_pct = None
+        if prev_window > 0:
+            trend_pct = round((window - prev_window) / prev_window * 100)
+
+        return {"series": series, "window_total": round(window, 4), "trend_pct": trend_pct}
 
 
 # ─── Singleton ───
