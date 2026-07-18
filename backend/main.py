@@ -2,20 +2,41 @@
 
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 
+import logging
+
 from config import BACKEND_HOST, BACKEND_PORT, PROJECT_ROOT
+from services.vault import start_watcher, stop_watcher
+from routes.vault import router as vault_router
+from routes.chat import router as chat_router
+from routes.voice import router as voice_router
+from routes.gmail import router as gmail_router
+from routes.calendar import router as calendar_router
+from routes.agents import router as agents_router
+from routes.tasks import router as tasks_router
+from routes.events import router as events_router, ws_manager
+from services import scheduler
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+    datefmt="%H:%M:%S",
+)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup and shutdown hooks."""
     # ── Startup ──
-    # Future: start vault watcher, wake word listener, scheduler
+    start_watcher()
+    await scheduler.start(ws_manager)
     yield
     # ── Shutdown ──
-    # Future: stop background services
+    await scheduler.stop()
+    stop_watcher()
 
 
 app = FastAPI(
@@ -25,6 +46,25 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# ─── CORS (needed for Electron file:// origin) ───
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ─── Register routers ───
+app.include_router(vault_router)
+app.include_router(chat_router)
+app.include_router(voice_router)
+app.include_router(gmail_router)
+app.include_router(calendar_router)
+app.include_router(agents_router)
+app.include_router(tasks_router)
+app.include_router(events_router)
+
 
 # ─── Health check ───
 @app.get("/health")
@@ -32,7 +72,7 @@ async def health():
     return {"ok": True, "version": "v4.0.0-dev"}
 
 
-# ─── Serve frontend static files ───
+# ─── Serve frontend static files (must be LAST — catches all paths) ───
 _frontend_dir = PROJECT_ROOT / "frontend"
 if _frontend_dir.exists():
     app.mount("/", StaticFiles(directory=str(_frontend_dir), html=True), name="frontend")

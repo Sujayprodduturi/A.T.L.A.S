@@ -16,6 +16,8 @@ venv/
 # Models (large binaries)
 models/*.onnx
 models/*.bin
+backend/*.onnx
+backend/*.bin
 
 # Budget tracking
 .budget/

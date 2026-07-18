@@ -1,0 +1,229 @@
+"""ATLAS v4 — LLM service with tiered model routing.
+
+Design principle: NO HARDCODED REPLIES.
+Every response — including quick acks — routes through a model.
+ATLAS is an autonomous agentic system, not a script.
+
+Routing:
+  intent_classifier → Haiku 4.5  (fast, cheap)
+  quick_ack         → Haiku 4.5  (short, varied, model-generated)
+  freeform          → Sonnet 5   (reasoning, summaries, drafts)
+  file_summary      → Sonnet 5   (long-context extraction)
+  event_brief       → Sonnet 5   (explain "why this matters")
+  draft_reply       → Sonnet 5   (tone-matched)
+"""
+
+import logging
+from typing import AsyncGenerator, Optional
+
+import anthropic
+
+import config
+from services.budget import tracker as budget_tracker
+
+logger = logging.getLogger("atlas.llm")
+
+# ─── Route → Model mapping ───
+_MODEL_MAP: dict[str, str] = {
+    "intent_classifier": config.ANTHROPIC_MODEL_FAST,
+    "quick_ack": config.ANTHROPIC_MODEL_FAST,
+    "freeform": config.ANTHROPIC_MODEL_REASONING,
+    "file_summary": config.ANTHROPIC_MODEL_REASONING,
+    "event_brief": config.ANTHROPIC_MODEL_REASONING,
+    "draft_reply": config.ANTHROPIC_MODEL_REASONING,
+}
+
+# ─── Singleton client ───
+_client: Optional[anthropic.AsyncAnthropic] = None
+
+
+def _get_client() -> anthropic.AsyncAnthropic:
+    global _client
+    if _client is None:
+        if not config.ANTHROPIC_API_KEY:
+            raise RuntimeError("ANTHROPIC_API_KEY not set in .env")
+        _client = anthropic.AsyncAnthropic(api_key=config.ANTHROPIC_API_KEY)
+    return _client
+
+
+def get_model_for_route(route: str) -> str:
+    """Return the model string for a given route."""
+    return _MODEL_MAP.get(route, config.ANTHROPIC_MODEL_REASONING)
+
+
+async def complete(
+    messages: list[dict],
+    system: str = "",
+    route: str = "freeform",
+    max_tokens: int = 4096,
+    temperature: Optional[float] = None,
+) -> dict:
+    """Non-streaming completion. Returns full response + metadata."""
+    client = _get_client()
+    model = get_model_for_route(route)
+
+    logger.info("LLM call: route=%s model=%s msgs=%d", route, model, len(messages))
+
+    kwargs = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": messages,
+    }
+    if temperature is not None:
+        kwargs["temperature"] = temperature
+    if system:
+        kwargs["system"] = system
+
+    response = await client.messages.create(**kwargs)
+
+    # Track usage
+    usage = response.usage
+    total_spend = budget_tracker.record_usage(
+        model=model,
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+    )
+
+    result_text = ""
+    for block in response.content:
+        if block.type == "text":
+            result_text += block.text
+
+    logger.info(
+        "LLM response: model=%s in=%d out=%d cost_this_month=$%.4f",
+        model,
+        usage.input_tokens,
+        usage.output_tokens,
+        total_spend,
+    )
+
+    return {
+        "text": result_text,
+        "model": model,
+        "route": route,
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "monthly_spend": total_spend,
+        "stop_reason": response.stop_reason,
+    }
+
+
+async def stream(
+    messages: list[dict],
+    system: str = "",
+    route: str = "freeform",
+    max_tokens: int = 4096,
+    temperature: Optional[float] = None,
+) -> AsyncGenerator[dict, None]:
+    """Streaming completion. Yields chunks with text deltas and final metadata."""
+    client = _get_client()
+    model = get_model_for_route(route)
+
+    logger.info("LLM stream: route=%s model=%s msgs=%d", route, model, len(messages))
+
+    kwargs = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": messages,
+    }
+    if temperature is not None:
+        kwargs["temperature"] = temperature
+    if system:
+        kwargs["system"] = system
+
+    input_tokens = 0
+    output_tokens = 0
+
+    async with client.messages.stream(**kwargs) as stream_resp:
+        async for event in stream_resp:
+            if event.type == "content_block_delta":
+                if hasattr(event.delta, "text"):
+                    yield {"type": "text_delta", "text": event.delta.text}
+
+            elif event.type == "message_start":
+                if hasattr(event.message, "usage"):
+                    input_tokens = event.message.usage.input_tokens
+
+            elif event.type == "message_delta":
+                if hasattr(event.usage, "output_tokens"):
+                    output_tokens = event.usage.output_tokens
+
+    # Track usage after stream completes
+    total_spend = budget_tracker.record_usage(
+        model=model,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )
+
+    logger.info(
+        "LLM stream done: model=%s in=%d out=%d cost_this_month=$%.4f",
+        model,
+        input_tokens,
+        output_tokens,
+        total_spend,
+    )
+
+    yield {
+        "type": "done",
+        "model": model,
+        "route": route,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "monthly_spend": total_spend,
+    }
+
+
+async def classify_intent(user_message: str) -> dict:
+    """Classify user intent using Haiku 4.5. Returns intent + confidence."""
+    system_prompt = """You are ATLAS's intent classifier. Given the user's message, classify it into exactly one intent.
+
+Respond with ONLY a JSON object (no markdown, no explanation):
+{"intent": "<intent>", "confidence": <0.0-1.0>}
+
+Valid intents:
+- "chat" — freeform conversation, questions, reasoning
+- "brief" — wants their morning/evening brief
+- "email_check" — wants to see inbox, unread, specific emails
+- "email_send" — wants to send or draft an email
+- "calendar" — wants to see schedule, events
+- "task_add" — wants to add a task to priorities
+- "task_list" — wants to see current tasks/priorities
+- "news" — wants news or competitor intel
+- "agents_run" — wants to trigger a managed agent
+- "vault_read" — wants to read a vault file
+- "mode_switch" — wants to switch mode (ops/focus/evening)
+- "mute" — wants to mute/unmute voice
+- "sync" — wants to sync vault (no-op but acknowledge)
+- "status" — wants system status, budget, uptime"""
+
+    result = await complete(
+        messages=[{"role": "user", "content": user_message}],
+        system=system_prompt,
+        route="intent_classifier",
+        max_tokens=128,
+        temperature=0.0,
+    )
+
+    import json as json_mod
+    import re as re_mod
+    try:
+        text = result["text"].strip()
+        # Strip markdown fences if Haiku wraps the JSON
+        fence_match = re_mod.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re_mod.DOTALL)
+        if fence_match:
+            text = fence_match.group(1)
+        parsed = json_mod.loads(text)
+        return {
+            "intent": parsed.get("intent", "chat"),
+            "confidence": parsed.get("confidence", 0.5),
+            "model": result["model"],
+            "tokens": result["input_tokens"] + result["output_tokens"],
+        }
+    except (json_mod.JSONDecodeError, KeyError):
+        logger.warning("Intent parse failed, defaulting to 'chat': %s", result["text"])
+        return {
+            "intent": "chat",
+            "confidence": 0.0,
+            "model": result["model"],
+            "tokens": result["input_tokens"] + result["output_tokens"],
+        }

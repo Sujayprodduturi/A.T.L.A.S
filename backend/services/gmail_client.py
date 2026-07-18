@@ -1,0 +1,145 @@
+"""ATLAS v4 — Gmail client service.
+
+Uses Google API Python client to read, draft, and send emails.
+All operations use Sujay's authenticated Google account.
+"""
+
+import base64
+import logging
+from email.mime.text import MIMEText
+from typing import Optional
+
+from googleapiclient.discovery import build
+
+from services.google_auth import get_credentials
+
+logger = logging.getLogger("atlas.gmail")
+
+_service = None
+
+
+def _get_service():
+    global _service
+    if _service is None:
+        creds = get_credentials()
+        _service = build("gmail", "v1", credentials=creds)
+    return _service
+
+
+async def list_unread(max_results: int = 20) -> list[dict]:
+    """Fetch unread messages from inbox."""
+    service = _get_service()
+    results = service.users().messages().list(
+        userId="me",
+        q="is:unread is:inbox",
+        maxResults=max_results,
+    ).execute()
+
+    messages = results.get("messages", [])
+    threads = []
+    for msg in messages:
+        detail = service.users().messages().get(
+            userId="me",
+            id=msg["id"],
+            format="metadata",
+            metadataHeaders=["From", "Subject", "Date"],
+        ).execute()
+
+        headers = {h["name"]: h["value"] for h in detail.get("payload", {}).get("headers", [])}
+        threads.append({
+            "id": msg["id"],
+            "threadId": msg.get("threadId"),
+            "from": headers.get("From", ""),
+            "subject": headers.get("Subject", ""),
+            "date": headers.get("Date", ""),
+            "snippet": detail.get("snippet", ""),
+        })
+
+    return threads
+
+
+async def get_thread(thread_id: str) -> dict:
+    """Fetch full thread content."""
+    service = _get_service()
+    thread = service.users().threads().get(
+        userId="me",
+        id=thread_id,
+        format="full",
+    ).execute()
+
+    messages = []
+    for msg in thread.get("messages", []):
+        headers = {h["name"]: h["value"] for h in msg.get("payload", {}).get("headers", [])}
+        body = _extract_body(msg.get("payload", {}))
+        messages.append({
+            "id": msg["id"],
+            "from": headers.get("From", ""),
+            "to": headers.get("To", ""),
+            "subject": headers.get("Subject", ""),
+            "date": headers.get("Date", ""),
+            "body": body,
+        })
+
+    return {"threadId": thread_id, "messages": messages}
+
+
+async def create_draft(to: str, subject: str, body: str) -> dict:
+    """Create a draft email."""
+    service = _get_service()
+    message = MIMEText(body)
+    message["to"] = to
+    message["subject"] = subject
+
+    raw = base64.urlsafe_b64encode(message.as_bytes()).decode("utf-8")
+    draft = service.users().drafts().create(
+        userId="me",
+        body={"message": {"raw": raw}},
+    ).execute()
+
+    logger.info("Draft created: to=%s subject=%s", to, subject)
+    return {"draftId": draft["id"], "to": to, "subject": subject}
+
+
+async def send_email(to: str, subject: str, body: str) -> dict:
+    """Send an email directly."""
+    service = _get_service()
+    message = MIMEText(body)
+    message["to"] = to
+    message["subject"] = subject
+
+    raw = base64.urlsafe_b64encode(message.as_bytes()).decode("utf-8")
+    sent = service.users().messages().send(
+        userId="me",
+        body={"raw": raw},
+    ).execute()
+
+    logger.info("Email sent: to=%s subject=%s id=%s", to, subject, sent["id"])
+    return {"messageId": sent["id"], "to": to, "subject": subject}
+
+
+async def mark_read(message_id: str) -> bool:
+    """Mark a message as read."""
+    service = _get_service()
+    service.users().messages().modify(
+        userId="me",
+        id=message_id,
+        body={"removeLabelIds": ["UNREAD"]},
+    ).execute()
+    logger.info("Marked read: %s", message_id)
+    return True
+
+
+def _extract_body(payload: dict) -> str:
+    """Extract plain text body from message payload."""
+    if payload.get("mimeType") == "text/plain":
+        data = payload.get("body", {}).get("data", "")
+        if data:
+            return base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+
+    # Check parts recursively
+    for part in payload.get("parts", []):
+        result = _extract_body(part)
+        if result:
+            return result
+
+    return ""
