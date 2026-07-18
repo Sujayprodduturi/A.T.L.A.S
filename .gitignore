@@ -1,0 +1,43 @@
+# Environment & secrets
+.env
+.credentials/
+google_credentials/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+venv/
+.venv/
+
+# Models (large binaries)
+models/*.onnx
+models/*.bin
+
+# Budget tracking
+.budget/
+
+# Logs
+*.log
+logs/
+
+# Node / Electron
+node_modules/
+electron/dist/
+electron/out/
+*.exe
+*.msi
+
+# OS
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo

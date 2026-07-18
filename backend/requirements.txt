@@ -1,0 +1,43 @@
+# ATLAS v4 — Python dependencies
+# Install: pip install -r requirements.txt
+
+# Web framework
+fastapi==0.115.12
+uvicorn[standard]==0.34.2
+
+# LLM
+anthropic==0.52.0
+
+# Config
+python-dotenv==1.1.0
+
+# Vault file watcher
+watchdog==6.0.0
+
+# Voice — TTS
+kokoro-onnx==0.4.5
+onnxruntime==1.22.0
+
+# Voice — STT
+faster-whisper==1.1.1
+
+# Voice — Wake word
+openwakeword==0.6.0
+
+# Audio I/O
+sounddevice==0.5.1
+numpy==2.2.6
+
+# Google APIs
+google-api-python-client==2.170.0
+google-auth-oauthlib==1.2.1
+google-auth-httplib2==0.2.0
+
+# SSE streaming
+sse-starlette==2.3.3
+
+# WebSocket support (included in uvicorn[standard])
+websockets==15.0.1
+
+# HTTP client (for managed agents bridge)
+httpx==0.28.1
