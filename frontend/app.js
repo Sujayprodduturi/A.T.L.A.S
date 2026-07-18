@@ -350,12 +350,14 @@ function updateSpeakingUI(isSpeaking) {
   const resp = document.getElementById("atlas-response");
   const voiceNode = document.getElementById("tn-voice");
   const waveform = document.getElementById("waveform");
+  const stopBtn = document.getElementById("stop-btn");
 
   if (isSpeaking) {
     orb.classList.add("speaking");
     resp.classList.add("speaking");
     voiceNode?.classList.add("speaking");
     waveform.style.display = "flex";
+    if (stopBtn) stopBtn.style.display = "inline-block";
     const badge = voiceNode?.querySelector(".live-badge");
     if (badge) badge.textContent = "LIVE";
   } else {
@@ -363,6 +365,7 @@ function updateSpeakingUI(isSpeaking) {
     resp.classList.remove("speaking");
     voiceNode?.classList.remove("speaking");
     waveform.style.display = "none";
+    if (stopBtn && !state.processing) stopBtn.style.display = "none";
     const badge = voiceNode?.querySelector(".live-badge");
     if (badge) badge.textContent = "READY";
   }
@@ -827,14 +830,17 @@ function setProcessing(isProcessing, text) {
   state.processing = isProcessing;
   const thinkLine = document.getElementById("thinking-line");
   const modeLabel = document.getElementById("mode-label");
+  const stopBtn = document.getElementById("stop-btn");
 
   if (isProcessing) {
     thinkLine.style.display = "block";
     setThinkingText(text || "Processing...");
     modeLabel.textContent = "ACTIVE";
+    if (stopBtn) stopBtn.style.display = "inline-block";
   } else {
     thinkLine.style.display = "none";
     modeLabel.textContent = "STANDBY";
+    if (stopBtn) stopBtn.style.display = "none";
   }
 }
 
