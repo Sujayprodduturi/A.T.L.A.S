@@ -45,10 +45,17 @@ document.addEventListener("DOMContentLoaded", () => {
   checkConnectors();
   loadInitialData();
 
-  // Listen for global stop command from Electron (Ctrl+Shift+S)
+  // Listen for global stop command from Electron (Ctrl+Shift+X)
   if (window.atlas && window.atlas.onStop) {
     window.atlas.onStop(() => stopSpeaking());
   }
+
+  // Escape key stops ATLAS when processing or speaking
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && (state.processing || state.speaking)) {
+      stopSpeaking();
+    }
+  });
 });
 
 // ═══════════════════════════════════════════════════════════
