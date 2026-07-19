@@ -81,9 +81,19 @@ async def health():
 
 
 # ─── Serve frontend static files (must be LAST — catches all paths) ───
+# NoCacheStatic: send `Cache-Control: no-cache` so browser always revalidates —
+# avoids stale CSS/JS after backend restarts during development.
+from starlette.responses import Response as _Resp
+
+class NoCacheStatic(StaticFiles):
+    def file_response(self, *args, **kwargs) -> _Resp:  # type: ignore[override]
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return resp
+
 _frontend_dir = PROJECT_ROOT / "frontend"
 if _frontend_dir.exists():
-    app.mount("/", StaticFiles(directory=str(_frontend_dir), html=True), name="frontend")
+    app.mount("/", NoCacheStatic(directory=str(_frontend_dir), html=True), name="frontend")
 
 
 if __name__ == "__main__":

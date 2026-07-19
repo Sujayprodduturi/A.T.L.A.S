@@ -619,11 +619,35 @@ function openOverlay(title, body, lines, foot) {
   document.getElementById("ov-title").textContent = title;
   document.getElementById("ov-body").innerHTML = typeof body === "string" ? escapeHtml(body) : "";
   const box = document.getElementById("ov-lines");
-  box.innerHTML = (lines || []).map(l =>
-    `<div class="ov-line"><span class="b">▸</span><span class="tx">${typeof l === "string" ? escapeHtml(l) : l.html || ""}</span></div>`
-  ).join("");
+  box.innerHTML = (lines || []).map(renderOverlayLine).join("");
   document.getElementById("ov-foot").textContent = foot || "DRILL-DOWN · LIVE DATA";
   document.getElementById("stage-overlay").classList.add("on");
+}
+
+function renderOverlayLine(l) {
+  if (typeof l === "string") {
+    return `<div class="ov-line"><span class="b">▸</span><span class="tx">${escapeHtml(l)}</span></div>`;
+  }
+  if (l.kind === "kv") {
+    const cls = l.valueClass ? ` ${l.valueClass}` : "";
+    return `<div class="ov-kv"><span class="k">${escapeHtml(l.k)}</span><span class="v${cls}">${l.html || escapeHtml(l.v || "")}</span></div>`;
+  }
+  if (l.kind === "msg") {
+    return `<div class="ov-msg">
+      <div class="hdr"><span class="from">${escapeHtml(l.from || "Unknown")}</span><span class="time">${escapeHtml(l.time || "")}</span></div>
+      ${l.subject ? `<div class="subj">${escapeHtml(l.subject)}</div>` : ""}
+      <div class="body">${escapeHtml(l.body || "")}</div>
+    </div>`;
+  }
+  if (l.kind === "attendee") {
+    const resp = (l.response || "needsAction").toLowerCase();
+    return `<div class="ov-attendee">
+      <span class="who">${escapeHtml(l.name || l.email || "Guest")}</span>
+      <span class="resp ${escapeHtml(resp)}">${escapeHtml(resp)}</span>
+    </div>`;
+  }
+  // Fallback: legacy {html} or {tx}
+  return `<div class="ov-line"><span class="b">▸</span><span class="tx">${l.html || escapeHtml(l.tx || "")}</span></div>`;
 }
 
 function closeOverlay() {
@@ -924,14 +948,18 @@ function viewTask(id) {
   const item = state.items.find(i => i.id === id);
   if (!item?.rawTask) return;
   const t = item.rawTask;
+  const pClass = t.priority === "HIGH" ? "amber" : (t.priority === "LOW" ? "dim" : "");
   const lines = [
-    `Priority: ${t.priority}`,
-    t.added ? `Added: ${t.added}` : null,
-    t.description || "(no description)",
-    "",
-    "Source: 00 - Context/tasks.md (shared with all Cowork sessions).",
-  ].filter(Boolean);
-  openOverlay(`TASK · ${t.title.toUpperCase()}`, "", lines, "TASKS.MD · LIVE");
+    { kind: "kv", k: "Priority",
+      html: `<span class="badge ${pClass}">${escapeHtml(t.priority)}</span>` },
+    { kind: "kv", k: "Added", v: t.added || "unknown",
+      valueClass: t.added ? "" : "dim" },
+    { kind: "kv", k: "Source", v: "00 - Context/tasks.md", valueClass: "dim" },
+    { kind: "kv", k: "Shared with",
+      v: "All Claude Cowork sessions on this project", valueClass: "dim" },
+  ];
+  const desc = t.description || "(no description provided)";
+  openOverlay(`TASK · ${t.title}`, desc, lines, "TASKS.MD · LIVE");
 }
 
 function snoozeItem(id) {
@@ -970,21 +998,41 @@ async function addTask() {
 async function viewEmail(id) {
   const item = state.items.find(i => i.id === id);
   if (!item?.data) return;
-  openOverlay(`EMAIL · ${(item.title || "").toUpperCase().slice(0, 60)}`, item.meta, ["Loading thread…"]);
+  const senderName = cleanSender(item.data.from);
+  const meta = item.data.date ? `From ${senderName} · ${relativeWhen(item.data.date)}` : `From ${senderName}`;
+  openOverlay(`EMAIL · ${item.title}`, meta,
+    [{ kind: "kv", k: "Loading", v: "Fetching thread from Gmail…", valueClass: "dim" }], "GMAIL");
+
   if (item.data.threadId) {
     try {
       const r = await fetch(`${API}/gmail/thread/${item.data.threadId}`);
       if (r.ok) {
         const thread = await r.json();
-        const msgs = (thread.messages || [thread]).map(m =>
-          `${(m.from || "Unknown").replace(/<.*>/, "").trim()}: ${m.snippet || m.body || ""}`);
-        openOverlay(`EMAIL · ${(item.title || "").toUpperCase().slice(0, 60)}`, item.meta, msgs, "GMAIL · FULL THREAD");
+        const messages = thread.messages || [thread];
+        const lines = messages.map(m => ({
+          kind: "msg",
+          from: cleanSender(m.from),
+          time: m.date ? relativeWhen(m.date) : "",
+          subject: m.subject && m.subject !== item.title ? m.subject : "",
+          body: m.snippet || m.body || "(no content)",
+        }));
+        openOverlay(`EMAIL · ${item.title}`, meta, lines,
+          `GMAIL · ${messages.length} MESSAGE${messages.length > 1 ? "S" : ""}`);
         return;
       }
     } catch (_) {}
   }
-  openOverlay(`EMAIL · ${(item.title || "").toUpperCase().slice(0, 60)}`, item.meta,
-    [item.data.snippet || "(no preview available)"], "GMAIL");
+  openOverlay(`EMAIL · ${item.title}`, meta,
+    [{ kind: "msg", from: senderName, time: item.data.date ? relativeWhen(item.data.date) : "",
+       body: item.data.snippet || "(no preview available)" }],
+    "GMAIL");
+}
+
+function cleanSender(from) {
+  if (!from) return "Unknown";
+  // "Name <email@x.com>" → "Name"; "email@x.com" → "email@x.com"
+  const match = from.match(/^(.+?)\s*<[^>]+>$/);
+  return (match ? match[1] : from).replace(/^["']|["']$/g, "").trim();
 }
 
 function replyEmail(id) {
@@ -1006,13 +1054,58 @@ function viewEvent(id) {
   const item = state.items.find(i => i.id === id);
   if (!item?.data) return;
   const evt = item.data;
+
+  const fmt = (iso) => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d)) return iso;
+    const day = d.toLocaleDateString("en-GB", { weekday: "short", day: "2-digit", month: "short" });
+    const time = evt.all_day ? "" : ", " + d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    return `${day}${time}`;
+  };
+
+  const start = fmt(evt.start);
+  const end = fmt(evt.end);
+  const timeStr = start && end
+    ? (start === end ? start : `${start} → ${end.split(", ").pop()}`)
+    : (start || "unscheduled");
+
+  const now = new Date();
+  const startDt = evt.start ? new Date(evt.start) : null;
+  let status = "SCHEDULED";
+  let statusCls = "";
+  if (startDt) {
+    const mins = (startDt - now) / 60000;
+    if (mins < -60) { status = "PAST"; statusCls = "dim"; }
+    else if (mins < 0) { status = "IN PROGRESS"; statusCls = "amber"; }
+    else if (mins < 60) { status = `IN ${Math.round(mins)} MIN`; statusCls = "amber"; }
+    else if (mins < 60 * 24) { status = `IN ${Math.round(mins / 60)}H`; statusCls = ""; }
+  }
+
   const lines = [
-    `${evt.start || ""} → ${evt.end || ""}`,
-    evt.location ? `Location: ${evt.location}` : null,
-    evt.description ? evt.description.slice(0, 200) : null,
-    ...(evt.attendees || []).map(a => `${a.name || a.email} — ${a.response}`),
-  ].filter(Boolean);
-  openOverlay(`EVENT · ${(evt.summary || "").toUpperCase().slice(0, 60)}`, "", lines, "GOOGLE CALENDAR");
+    { kind: "kv", k: "When", v: timeStr },
+    { kind: "kv", k: "Status", html: `<span class="badge ${statusCls}">${escapeHtml(status)}</span>` },
+  ];
+  if (evt.location) lines.push({ kind: "kv", k: "Location", v: evt.location });
+  if (evt.attendees?.length) {
+    lines.push({ kind: "kv", k: "Attendees",
+                 v: `${evt.attendees.length} invited`, valueClass: "dim" });
+    evt.attendees.slice(0, 6).forEach(a => lines.push({
+      kind: "attendee", name: a.name, email: a.email, response: a.response || "needsAction",
+    }));
+    if (evt.attendees.length > 6) {
+      lines.push({ kind: "kv", k: "", v: `+ ${evt.attendees.length - 6} more`, valueClass: "dim" });
+    }
+  }
+  if (evt.html_link) {
+    lines.push({ kind: "kv", k: "Open", v: "in Google Calendar", valueClass: "dim" });
+  }
+
+  const description = evt.description
+    ? evt.description.replace(/<[^>]+>/g, " ").slice(0, 400)
+    : "";
+
+  openOverlay(`EVENT · ${evt.summary || "(untitled)"}`, description, lines, "GOOGLE CALENDAR");
 }
 
 function newsSummary(id) {
