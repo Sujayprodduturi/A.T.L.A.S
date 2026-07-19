@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from services import llm
 from services import vault as vault_service
 from services import tasks_file
+from services import article_fetcher
 from services.budget import tracker as budget_tracker
 from routes.events import ws_manager
 import config
@@ -32,8 +33,9 @@ _system_template = (_prompt_dir / "system_freeform.md").read_text(encoding="utf-
 
 class ChatRequest(BaseModel):
     message: str
-    conversation: list[dict] = []  # Prior messages for context
-    route: Optional[str] = None    # Override auto-routing
+    conversation: list[dict] = []       # Prior messages for context
+    route: Optional[str] = None         # Override auto-routing
+    article_url: Optional[str] = None   # Fetch + inject an article for grounded summary
 
 
 def _build_vault_context() -> str:
@@ -223,6 +225,34 @@ async def chat(req: ChatRequest):
                 "update tasks.md. Tell the user and suggest they mark it manually or retry."
             )
 
+    # Step 2b: Fetch the article if the client passed a URL (used by news SUMMARY)
+    article_block = None
+    if req.article_url:
+        try:
+            article = await article_fetcher.fetch(req.article_url)
+        except Exception as e:
+            logger.warning("article_fetcher errored: %s", e)
+            article = {"ok": False, "reason": "internal fetch error"}
+        if article["ok"]:
+            article_block = article
+            system_prompt += (
+                f"\n\n---\n## SOURCE ARTICLE (extracted for you)\n"
+                f"URL: {article['url']}\n"
+                f"Title: {article['title']}\n\n"
+                f"{article['text']}\n\n"
+                f"Base your summary on THIS text. Cite specifics from it. "
+                f"Do not invent details not present."
+            )
+        else:
+            system_prompt += (
+                f"\n\n---\n## ARTICLE FETCH FAILED\n"
+                f"URL: {req.article_url}\n"
+                f"Reason: {article.get('reason', 'unknown')}\n"
+                f"Tell the user you couldn't reach the article body (likely paywall or "
+                f"bot-blocked). Don't invent content. Offer to summarize from the "
+                f"headline alone if that's useful."
+            )
+
     # Step 3: Build message list
     messages = list(req.conversation)
     messages.append({"role": "user", "content": req.message})
@@ -240,6 +270,10 @@ async def chat(req: ChatRequest):
             # Send intent classification first (if we did one)
             if intent_info:
                 yield f"data: {json.dumps({'type': 'intent', **intent_info})}\n\n"
+            if article_block:
+                yield f"data: {json.dumps({'type': 'article_fetched', 'title': article_block['title'], 'chars': article_block['chars']})}\n\n"
+            elif req.article_url and not article_block:
+                yield f"data: {json.dumps({'type': 'article_failed', 'url': req.article_url})}\n\n"
 
             # Stream LLM response
             async for chunk in llm.stream(

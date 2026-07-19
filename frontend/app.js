@@ -182,17 +182,20 @@ document.addEventListener("DOMContentLoaded", () => {
 // CHAT — SSE STREAMING
 // ═══════════════════════════════════════════════════════════
 
-async function sendChat(message, route) {
+async function sendChat(message, route, extras) {
   if (state.processing) return;
 
   state.conversation.push({ role: "user", content: message });
   state.processing = true;
-  setOrbState("thinking");
+  setOrbState("thinking", extras?.articleUrl
+    ? "“Fetching the article…”"
+    : undefined);
   setCoreThought(`▸ ${message.slice(0, 90)}`);
   document.getElementById("core-load").textContent = "ACTIVE";
 
   const body = { message, conversation: state.conversation.slice(-10) };
   if (route) body.route = route;
+  if (extras?.articleUrl) body.article_url = extras.articleUrl;
 
   try {
     if (state.abortController) state.abortController.abort();
@@ -243,6 +246,10 @@ async function sendChat(message, route) {
                 }
               }
             }
+          } else if (evt.type === "article_fetched") {
+            setOrbState("thinking", `“Read ${evt.chars.toLocaleString()} chars. Composing…”`);
+          } else if (evt.type === "article_failed") {
+            setOrbState("thinking", "“Couldn't reach that article — summarizing from headline.”");
           } else if (evt.type === "error") {
             fullResponse = `Error: ${evt.message || "Unknown error"}`;
             setOrbState("standby", `“${trimForQuote(fullResponse)}”`);
@@ -1111,7 +1118,11 @@ function viewEvent(id) {
 function newsSummary(id) {
   const item = state.items.find(i => i.id === id);
   if (!item?.data) return;
-  sendChat(`Summarize this news item and what it means for Cureo's positioning: "${item.data.title}" (${item.data.source}). ${item.data.why || ""}`);
+  const url = item.data.url;
+  const message = url
+    ? `Summarize this article for me and tell me what it means for Cureo's positioning. Cite specifics from the article, not the headline.`
+    : `Summarize this news item and what it means for Cureo's positioning: "${item.data.title}" (${item.data.source}). ${item.data.why || ""}`;
+  sendChat(message, "freeform", url ? { articleUrl: url } : undefined);
 }
 
 function openNews(id) {
