@@ -7,6 +7,18 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
+  <script>
+    // Cache-buster for dev — the no-cache headers on the backend cover most
+    // cases, but a hard refresh sometimes still serves the stale stylesheet.
+    // Force a query-param version on style.css and app.js so any restart-
+    // triggered edits show up immediately.
+    (function () {
+      var stamp = String(Date.now());
+      document.querySelectorAll('link[rel="stylesheet"][href="style.css"]').forEach(function (l) {
+        l.href = "style.css?v=" + stamp;
+      });
+    })();
+  </script>
 </head>
 <body>
 <div id="hud">

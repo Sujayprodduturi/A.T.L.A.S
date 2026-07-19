@@ -5,6 +5,7 @@ All operations use Sujay's authenticated Google account.
 """
 
 import base64
+import html
 import logging
 from email.mime.text import MIMEText
 from typing import Optional
@@ -12,6 +13,14 @@ from typing import Optional
 from googleapiclient.discovery import build
 
 from services.google_auth import get_credentials
+
+
+def _clean_snippet(snippet: str) -> str:
+    """Gmail snippets come with HTML entities (`&#39;`, `&amp;`, …) — decode
+    them and collapse whitespace so the UI shows real punctuation."""
+    if not snippet:
+        return ""
+    return " ".join(html.unescape(snippet).split()).strip()
 
 logger = logging.getLogger("atlas.gmail")
 
@@ -50,9 +59,9 @@ async def list_unread(max_results: int = 20) -> list[dict]:
             "id": msg["id"],
             "threadId": msg.get("threadId"),
             "from": headers.get("From", ""),
-            "subject": headers.get("Subject", ""),
+            "subject": html.unescape(headers.get("Subject", "")),
             "date": headers.get("Date", ""),
-            "snippet": detail.get("snippet", ""),
+            "snippet": _clean_snippet(detail.get("snippet", "")),
         })
 
     return threads
@@ -71,13 +80,15 @@ async def get_thread(thread_id: str) -> dict:
     for msg in thread.get("messages", []):
         headers = {h["name"]: h["value"] for h in msg.get("payload", {}).get("headers", [])}
         body = _extract_body(msg.get("payload", {}))
+        snippet = msg.get("snippet", "")
         messages.append({
             "id": msg["id"],
             "from": headers.get("From", ""),
             "to": headers.get("To", ""),
-            "subject": headers.get("Subject", ""),
+            "subject": html.unescape(headers.get("Subject", "")),
             "date": headers.get("Date", ""),
-            "body": body,
+            "snippet": _clean_snippet(snippet),
+            "body": html.unescape(body) if body else "",
         })
 
     return {"threadId": thread_id, "messages": messages}

@@ -607,16 +607,135 @@ function hideBrief() {
   document.getElementById("topo-brief").classList.remove("on");
 }
 
-function openAgentDrilldown(id) {
+async function openAgentDrilldown(id) {
   const a = state.agents[id];
   if (!a) return;
+
+  // Open with a loading state first so the click feels responsive
   openOverlay(
     `${a.title} · DRILL-DOWN`,
     a.brief,
-    (a.lines && a.lines.length) ? a.lines : ["No recent activity recorded."],
+    [{ kind: "kv", k: "Loading", v: "Fetching latest…", valueClass: "dim" }],
+    "DRILL-DOWN · LIVE AGENT DATA"
+  );
+
+  // Enriched views for specific sensors — show actual data, not just log lines
+  const enricher = AGENT_DRILLDOWNS[id];
+  let lines = null;
+  if (enricher) {
+    try { lines = await enricher(a); } catch (err) { console.error("drilldown fetch failed:", err); }
+  }
+  if (!lines || !lines.length) {
+    lines = (a.lines && a.lines.length)
+      ? a.lines
+      : ["No recent activity recorded."];
+  }
+
+  openOverlay(
+    `${a.title} · DRILL-DOWN`,
+    a.brief,
+    lines,
     "DRILL-DOWN · LIVE AGENT DATA"
   );
 }
+
+// Per-agent enricher: fetch and format live data as overlay rows.
+const AGENT_DRILLDOWNS = {
+  mail: async (a) => {
+    const r = await fetch(`${API}/gmail/unread?max_results=5`);
+    if (!r.ok) return null;
+    const data = await r.json();
+    const messages = data.messages || [];
+    if (!messages.length) {
+      return [{ kind: "kv", k: "Status", v: "Inbox is empty — no unread mail", valueClass: "dim" }];
+    }
+    const rows = [
+      { kind: "kv", k: "Unread", v: `${data.count} messages` },
+    ];
+    messages.forEach(m => {
+      rows.push({
+        kind: "msg",
+        from: cleanSender(m.from),
+        time: m.date ? relativeWhen(m.date) : "",
+        subject: m.subject || "(no subject)",
+        body: m.snippet || "(no preview)",
+      });
+    });
+    return rows;
+  },
+  cal: async (a) => {
+    const r = await fetch(`${API}/calendar/today`);
+    if (!r.ok) return null;
+    const data = await r.json();
+    const events = data.events || [];
+    if (!events.length) {
+      return [{ kind: "kv", k: "Today", v: "No events scheduled", valueClass: "dim" }];
+    }
+    const now = new Date();
+    const rows = [{ kind: "kv", k: "Today", v: `${events.length} events` }];
+    events.slice(0, 6).forEach(evt => {
+      const start = evt.start ? new Date(evt.start) : null;
+      const time = evt.all_day
+        ? "ALL DAY"
+        : (start ? start.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : "—");
+      const past = start && start < now;
+      rows.push({
+        kind: "msg",
+        from: time,
+        time: past ? "PAST" : (evt.location || ""),
+        subject: evt.summary || "(untitled)",
+        body: evt.description
+          ? evt.description.replace(/<[^>]+>/g, " ").slice(0, 200)
+          : ((evt.attendees && evt.attendees.length) ? `${evt.attendees.length} attendees` : ""),
+      });
+    });
+    return rows;
+  },
+  news: async (a) => {
+    const r = await fetch(`${API}/news/latest`);
+    if (!r.ok) return null;
+    const data = await r.json();
+    const items = data.items || [];
+    if (!items.length) {
+      return [{ kind: "kv", k: "Last scan", v: "No relevant headlines this cycle", valueClass: "dim" }];
+    }
+    const rows = [
+      { kind: "kv", k: "Sources", v: `${data.sources || 0}` },
+      { kind: "kv", k: "Headlines", v: `${data.raw_count || 0} raw · ${data.new_24h || 0} new` },
+      { kind: "kv", k: "Competitors", v: `${data.competitors_tracked || 0} tracked` },
+    ];
+    items.forEach(it => {
+      rows.push({
+        kind: "msg",
+        from: it.source,
+        time: `${Math.round((it.relevance || 0) * 100)}%`,
+        subject: it.title,
+        body: it.why || (it.competitor ? `Overlaps: ${it.competitor}` : ""),
+      });
+    });
+    return rows;
+  },
+  intel: async (a) => AGENT_DRILLDOWNS.news(a),  // Intel scanner shares its output
+  library: async (a) => {
+    const r = await fetch(`${API}/vault/recent`);
+    if (!r.ok) return null;
+    const data = await r.json();
+    const files = data.files || [];
+    if (!files.length) {
+      return [{ kind: "kv", k: "Vault", v: "No files indexed", valueClass: "dim" }];
+    }
+    return [
+      { kind: "kv", k: "Items", v: `${data.count} in 08 - ATLAS` },
+      { kind: "kv", k: "Last write", v: data.last_write || "—" },
+      ...files.map(f => ({
+        kind: "kv",
+        k: f.recent ? "★ HOT" : "FILE",
+        v: `${f.name}   ·   ${f.ago}`,
+        valueClass: f.recent ? "" : "dim",
+      })),
+    ];
+  },
+};
 
 // ═══════════════════════════════════════════════════════════
 // STAGE OVERLAY
