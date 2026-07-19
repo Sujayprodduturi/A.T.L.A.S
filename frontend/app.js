@@ -116,8 +116,8 @@ function updateGreeting() {
   if (urgent > 0) {
     const n = urgent < 10 ? NUM_WORDS[urgent] : urgent;
     phrase = `${n} matter${urgent > 1 ? "s" : ""} need${urgent > 1 ? "" : "s"} you`;
-    const nextEvt = state.items.find(i => i.kind === "event" && !i.done);
-    if (nextEvt && nextEvt.shortName) phrase += ` before ${nextEvt.shortName}`;
+    const nextEvt = state.items.find(i => i.kind === "event" && !i.done && i.shortName);
+    if (nextEvt) phrase += ` before ${nextEvt.shortName}`;
   } else if (pending > 0) {
     phrase = `${pending} item${pending > 1 ? "s" : ""} on your plate, nothing urgent`;
   } else {
@@ -699,32 +699,46 @@ function upsertItem(item) {
   }
 }
 
-// tasks from Priorities.md top-7
+// tasks from vault tasks.md (source of truth for all Cowork + ATLAS sessions)
 async function loadTasks() {
   try {
-    const r = await fetch(`${API}/vault/priorities`);
+    const r = await fetch(`${API}/tasks/list`);
     if (!r.ok) return;
     const data = await r.json();
-    const text = data.content || "";
-    const section = text.split(/^## /m).find(s => s.toLowerCase().startsWith("right now"));
-    if (!section) return;
 
-    const items = [...section.matchAll(/^\d+\.\s+\*\*(.+?)\*\*\s*(?:—|-)?\s*(.*)$/gm)];
-    items.slice(0, 7).forEach((m, i) => {
+    // Drop any previous task cards from the item list — the file IS the source
+    state.items = state.items.filter(i => i.kind !== "task");
+
+    (data.tasks || []).forEach(t => {
+      const priority = (t.priority || "MEDIUM").toUpperCase();
       upsertItem({
-        id: `task-top7-${i}`,
+        id: t.id,
         kind: "task",
-        kick: "TASK · TOP-7",
-        when: "TODAY",
-        title: m[1].replace(/\.$/, ""),
-        meta: (m[2] || "").slice(0, 110) || "from 08 - ATLAS/Priorities.md",
-        urgent: false,
+        kick: `TASK · ${priority}`,
+        when: t.added ? relativeAddedWhen(t.added) : "OPEN",
+        title: t.title,
+        meta: t.description || "from 00 - Context/tasks.md",
+        urgent: priority === "HIGH",
         done: false,
-        btns: [{ label: "START FOCUS", cls: "pri", fn: `startFocusTask('task-top7-${i}')` },
-               { label: "SNOOZE", cls: "", fn: `snoozeItem('task-top7-${i}')` }],
+        rawTask: t,
+        btns: [
+          { label: "DETAILS", cls: "", fn: `viewTask('${escapeAttr(t.id)}')` },
+          { label: "START FOCUS", cls: "pri", fn: `startFocusTask('${escapeAttr(t.id)}')` },
+          { label: "MARK DONE", cls: "amber", fn: `markTaskDone('${escapeAttr(t.id)}')` },
+        ],
       });
     });
   } catch (err) { console.error("Tasks load failed:", err); }
+}
+
+function relativeAddedWhen(iso) {
+  const d = new Date(iso + "T00:00:00");
+  if (isNaN(d)) return "OPEN";
+  const days = Math.floor((Date.now() - d.getTime()) / 86400000);
+  if (days <= 0) return "TODAY";
+  if (days === 1) return "YESTERDAY";
+  if (days < 7) return `${days}D AGO`;
+  return `+${days}D`;
 }
 
 async function loadUnread() {
@@ -784,7 +798,7 @@ async function loadCalendarCards() {
         meta: evt.location || (evt.attendees?.length ? `${evt.attendees.length} attendees` : ""),
         urgent: soon,
         done: start < now && !evt.all_day,
-        shortName: (evt.summary || "").split(/[—\-·|]/)[0].trim().toLowerCase().slice(0, 20),
+        shortName: extractShortName(evt.summary),
         data: evt,
         btns: [{ label: "DETAILS", cls: "", fn: `viewEvent('event-${evt.id}')` }],
       });
@@ -881,6 +895,43 @@ function toggleItem(id) {
   if (item.kind === "email" && item.done && item.data?.id) {
     fetch(`${API}/gmail/mark-read/${item.data.id}`, { method: "POST" }).catch(() => {});
   }
+  // Task checkbox → delete from tasks.md (session strikethrough kept, then dropped on next load)
+  if (item.kind === "task" && item.done && item.rawTask) {
+    fetch(`${API}/tasks/complete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: item.id }),
+    }).catch(() => {});
+    setTimeout(loadTasks, 30_000);
+  }
+}
+
+function markTaskDone(id) {
+  const item = state.items.find(i => i.id === id);
+  if (!item || item.done) return;
+  item.done = true;
+  renderCards();
+  updateGreeting();
+  fetch(`${API}/tasks/complete`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+  }).catch(() => {});
+  setTimeout(loadTasks, 30_000);
+}
+
+function viewTask(id) {
+  const item = state.items.find(i => i.id === id);
+  if (!item?.rawTask) return;
+  const t = item.rawTask;
+  const lines = [
+    `Priority: ${t.priority}`,
+    t.added ? `Added: ${t.added}` : null,
+    t.description || "(no description)",
+    "",
+    "Source: 00 - Context/tasks.md (shared with all Cowork sessions).",
+  ].filter(Boolean);
+  openOverlay(`TASK · ${t.title.toUpperCase()}`, "", lines, "TASKS.MD · LIVE");
 }
 
 function snoozeItem(id) {
@@ -899,32 +950,20 @@ function startFocusTask(id) {
 }
 
 async function addTask() {
-  const title = prompt("Task description:");
-  if (!title) return;
-  const stamp = new Date().toISOString().slice(0, 10);
+  const title = prompt("Task name (short):");
+  if (!title || !title.trim()) return;
+  const description = prompt("One-line description (optional):", "") || "";
+  let priority = (prompt("Priority — HIGH / MEDIUM / LOW", "MEDIUM") || "MEDIUM").toUpperCase();
+  if (!["HIGH", "MEDIUM", "LOW"].includes(priority)) priority = "MEDIUM";
+
   try {
-    await fetch(`${API}/vault/write`, {
+    const r = await fetch(`${API}/tasks/add`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        path: "08 - ATLAS/Priorities.md",
-        content: `\n- [ ] ${title} — added ${stamp} via ATLAS`,
-        mode: "append",
-      }),
+      body: JSON.stringify({ title: title.trim(), description, priority }),
     });
-  } catch (_) {}
-  upsertItem({
-    id: `task-user-${Date.now()}`,
-    kind: "task",
-    kick: "TASK · ADDED",
-    when: "NOW",
-    title,
-    meta: "Saved to Priorities.md",
-    urgent: false,
-    done: false,
-    btns: [],
-  });
-  renderCards();
+    if (r.ok) await loadTasks();
+  } catch (err) { console.error("addTask failed:", err); }
 }
 
 // ── card actions ──
@@ -1203,6 +1242,15 @@ function connectWS() {
           applyAgentToNode(msg.data);
         } else if (msg.event === "interrupt") {
           handleInterrupt(msg.data);
+        } else if (msg.event === "task_completed") {
+          // Voice command took a task off tasks.md — mirror in the UI immediately
+          const item = state.items.find(i => i.id === msg.data.id);
+          if (item) {
+            item.done = true;
+            renderCards();
+            updateGreeting();
+          }
+          setTimeout(loadTasks, 5_000);
         }
       } catch (_) {}
     };
@@ -1266,6 +1314,15 @@ function handleInterrupt(data) {
 // ═══════════════════════════════════════════════════════════
 // UTILITIES
 // ═══════════════════════════════════════════════════════════
+
+function extractShortName(title) {
+  if (!title) return null;
+  // Strip emoji and non-word symbols, then split on separators, take the first clean chunk
+  const cleaned = title.replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, "").trim();
+  const first = cleaned.split(/[—\-·|:,()]/)[0].trim();
+  if (!first || first.length < 3 || first.length > 20) return null;
+  return first.toLowerCase();
+}
 
 function relativeWhen(dateStr) {
   if (!dateStr) return "";

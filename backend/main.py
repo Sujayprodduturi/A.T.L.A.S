@@ -17,6 +17,7 @@ from routes.gmail import router as gmail_router
 from routes.calendar import router as calendar_router
 from routes.agents import router as agents_router
 from routes.tasks import router as tasks_router
+from routes.tasks_file import router as tasks_file_router
 from routes.events import router as events_router, ws_manager
 from routes.metrics import router as metrics_router
 from services import scheduler
@@ -68,6 +69,7 @@ app.include_router(gmail_router)
 app.include_router(calendar_router)
 app.include_router(agents_router)
 app.include_router(tasks_router)
+app.include_router(tasks_file_router)
 app.include_router(events_router)
 app.include_router(metrics_router)
 

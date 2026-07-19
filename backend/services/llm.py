@@ -186,7 +186,8 @@ Valid intents:
 - "email_check" — wants to see inbox, unread, specific emails
 - "email_send" — wants to send or draft an email
 - "calendar" — wants to see schedule, events
-- "task_add" — wants to add a task to priorities
+- "task_add" — wants to add a task to their list
+- "task_done" — user says a task is finished ("done with X", "finished the Y", "mark X done", "I've completed Z")
 - "task_list" — wants to see current tasks/priorities
 - "news" — wants news or competitor intel
 - "agents_run" — wants to trigger a managed agent

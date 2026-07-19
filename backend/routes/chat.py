@@ -16,7 +16,9 @@ from pydantic import BaseModel
 
 from services import llm
 from services import vault as vault_service
+from services import tasks_file
 from services.budget import tracker as budget_tracker
+from routes.events import ws_manager
 import config
 
 logger = logging.getLogger("atlas.chat")
@@ -37,6 +39,18 @@ class ChatRequest(BaseModel):
 def _build_vault_context() -> str:
     """Gather key vault files into a context block."""
     sections = []
+
+    # Shared task tracker (source of truth across all Cowork sessions)
+    tasks = tasks_file.read_tasks()
+    if tasks:
+        by_section: dict[str, list[str]] = {"HIGH": [], "MEDIUM": [], "LOW": []}
+        for t in tasks:
+            by_section.setdefault(t["section"], []).append(f"- {t['title']} — {t['description']}")
+        rendered = "\n".join(
+            f"### {sec}\n" + "\n".join(by_section[sec] or ["_(none)_"])
+            for sec in ("HIGH", "MEDIUM", "LOW")
+        )
+        sections.append(f"## tasks.md (open, shared with Cowork)\n{rendered}")
 
     # Core ATLAS brain files (always loaded)
     priorities = vault_service.read_priorities()
@@ -135,6 +149,32 @@ async def chat(req: ChatRequest):
             route = "freeform"
             intent_info = None
 
+    # Step 1b: If intent is task_done, resolve the task inline and pin the result
+    # into the system prompt so Sonnet reports the outcome accurately.
+    task_done_result: Optional[dict] = None
+    if intent_info and intent_info.get("intent") == "task_done":
+        try:
+            match = await tasks_file.match_task(req.message)
+            if match.get("task") and match.get("confidence", 0) >= 0.6:
+                removed = tasks_file.complete_task(match["task"]["id"])
+                if removed:
+                    task_done_result = {"status": "completed", "task": removed}
+                    await ws_manager.broadcast({
+                        "event": "task_completed",
+                        "data": {"id": removed["id"], "title": removed["title"]},
+                    })
+            elif match.get("task"):
+                task_done_result = {
+                    "status": "low_confidence",
+                    "task": match["task"],
+                    "confidence": match.get("confidence", 0),
+                }
+            else:
+                task_done_result = {"status": "no_match", "candidates": match.get("candidates", [])[:5]}
+        except Exception as e:
+            logger.warning("task_done handling failed: %s", e)
+            task_done_result = {"status": "error"}
+
     # Step 2: Build system prompt with vault context, connector status, and temporal context
     vault_context = _build_vault_context()
     connector_status = _build_connector_status()
@@ -151,6 +191,37 @@ async def chat(req: ChatRequest):
         .replace("{connector_status}", connector_status)
         .replace("{temporal_context}", temporal)
     )
+
+    if task_done_result:
+        if task_done_result["status"] == "completed":
+            t = task_done_result["task"]
+            system_prompt += (
+                f"\n\n---\n## JUST-COMPLETED TASK\nYou just marked this task as done "
+                f"in tasks.md and removed its line:\n"
+                f"- [{t['priority']}] {t['title']} — {t['description']}\n"
+                f"Confirm briefly and warmly. Don't restate the task's full description."
+            )
+        elif task_done_result["status"] == "low_confidence":
+            t = task_done_result["task"]
+            system_prompt += (
+                f"\n\n---\n## TASK MATCH NEEDS CONFIRMATION\nThe user's phrase could "
+                f"refer to this open task, but confidence is low ({task_done_result['confidence']:.0%}):\n"
+                f"- [{t['priority']}] {t['title']}\n"
+                f"Ask the user briefly if this is the one to mark done."
+            )
+        elif task_done_result["status"] == "no_match":
+            cands = task_done_result.get("candidates", [])
+            titles = "\n".join(f"- {c['title']}" for c in cands)
+            system_prompt += (
+                f"\n\n---\n## NO TASK MATCH\nYou couldn't confidently match the user's "
+                f"phrase to any open task in tasks.md. Current open tasks:\n{titles}\n"
+                f"Say so and ask which one they mean."
+            )
+        elif task_done_result["status"] == "error":
+            system_prompt += (
+                "\n\n---\n## TASK COMPLETION ERROR\nSomething went wrong while trying to "
+                "update tasks.md. Tell the user and suggest they mark it manually or retry."
+            )
 
     # Step 3: Build message list
     messages = list(req.conversation)
