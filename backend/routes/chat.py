@@ -134,22 +134,38 @@ async def chat(req: ChatRequest):
             intent_info = await llm.classify_intent(req.message)
             intent = intent_info["intent"]
 
-            # Map intents to LLM routes
-            if intent in ("chat", "brief", "news", "status"):
+            # Map intents to LLM routes. Lookups + summaries → Haiku (66% cheaper).
+            # Reasoning-heavy work + tone-matched drafts → Sonnet.
+            if intent in ("brief", "status", "chat"):
                 route = "freeform"
-            elif intent in ("email_check", "email_send", "calendar", "vault_read"):
-                route = "freeform"
-            elif intent == "task_add":
+            elif intent == "email_send":
+                route = "draft_reply"        # tone-matched drafting → Sonnet
+            elif intent == "email_check":
+                route = "email_lookup"       # inbox listing → Haiku
+            elif intent == "calendar":
+                route = "calendar_lookup"    # schedule listing → Haiku
+            elif intent == "news":
+                route = "news_summary"       # news questions → Haiku
+            elif intent == "vault_read":
+                route = "email_lookup"       # simple file lookup → Haiku
+            elif intent in ("task_add", "task_done", "task_list"):
                 route = "quick_ack"
             elif intent in ("mute", "sync", "mode_switch"):
                 route = "quick_ack"
             else:
                 route = "freeform"
+
+            # News-summary via URL always uses Haiku regardless of intent —
+            # we're just summarizing extracted text
+            if req.article_url:
+                route = "news_summary"
         except Exception as e:
             logger.error("Intent classification failed: %s", e)
-            # Fall back to freeform on classification failure
             route = "freeform"
             intent_info = None
+    elif req.article_url and req.route == "freeform":
+        # Legacy callers with explicit route + article — override to Haiku
+        route = "news_summary"
 
     # Step 1b: If intent is task_done, resolve the task inline and pin the result
     # into the system prompt so Sonnet reports the outcome accurately.
@@ -177,52 +193,64 @@ async def chat(req: ChatRequest):
             logger.warning("task_done handling failed: %s", e)
             task_done_result = {"status": "error"}
 
-    # Step 2: Build system prompt with vault context, connector status, and temporal context
+    # Step 2: Build the STATIC block (identity, capabilities, rules) with the
+    # placeholder still in place — we split at it below so the vault block can
+    # get its own cache checkpoint.
+    static_intro, _, tail = _system_template.partition("{vault_context}")
+    # tail is empty in the current template; keep the split for future-proofing.
+    static_intro = static_intro.rstrip()
+
     vault_context = _build_vault_context()
+
+    # SESSION STATE — always changing, never cached.
     connector_status = _build_connector_status()
     ist = timezone(timedelta(hours=5, minutes=30))
     now = datetime.now(ist)
-    temporal = (
-        f"Date: {now.strftime('%A, %d %B %Y')}\n"
-        f"Time: {now.strftime('%I:%M %p IST')}\n"
-        f"Day {(now.date() - datetime(2026, 7, 9).date()).days} of 90-day MVP mission"
-    )
-    system_prompt = (
-        _system_template
-        .replace("{vault_context}", vault_context)
-        .replace("{connector_status}", connector_status)
-        .replace("{temporal_context}", temporal)
-    )
+    day_n = (now.date() - datetime(2026, 7, 9).date()).days
+    session_state = [
+        "## SESSION STATE (live, not cached)",
+        "",
+        f"Date: {now.strftime('%A, %d %B %Y')}",
+        f"Time: {now.strftime('%I:%M %p IST')}",
+        f"Day {day_n} of 90-day MVP mission",
+        "",
+        "Connector status:",
+        connector_status,
+    ]
 
     if task_done_result:
+        session_state.append("")
         if task_done_result["status"] == "completed":
             t = task_done_result["task"]
-            system_prompt += (
-                f"\n\n---\n## JUST-COMPLETED TASK\nYou just marked this task as done "
-                f"in tasks.md and removed its line:\n"
+            session_state.append(
+                f"### JUST-COMPLETED TASK\n"
+                f"You just marked this task as done in tasks.md and removed its line:\n"
                 f"- [{t['priority']}] {t['title']} — {t['description']}\n"
                 f"Confirm briefly and warmly. Don't restate the task's full description."
             )
         elif task_done_result["status"] == "low_confidence":
             t = task_done_result["task"]
-            system_prompt += (
-                f"\n\n---\n## TASK MATCH NEEDS CONFIRMATION\nThe user's phrase could "
-                f"refer to this open task, but confidence is low ({task_done_result['confidence']:.0%}):\n"
+            session_state.append(
+                f"### TASK MATCH NEEDS CONFIRMATION\n"
+                f"The user's phrase could refer to this open task, but confidence is low "
+                f"({task_done_result['confidence']:.0%}):\n"
                 f"- [{t['priority']}] {t['title']}\n"
                 f"Ask the user briefly if this is the one to mark done."
             )
         elif task_done_result["status"] == "no_match":
             cands = task_done_result.get("candidates", [])
             titles = "\n".join(f"- {c['title']}" for c in cands)
-            system_prompt += (
-                f"\n\n---\n## NO TASK MATCH\nYou couldn't confidently match the user's "
-                f"phrase to any open task in tasks.md. Current open tasks:\n{titles}\n"
+            session_state.append(
+                f"### NO TASK MATCH\n"
+                f"You couldn't confidently match the user's phrase to any open task in "
+                f"tasks.md. Current open tasks:\n{titles}\n"
                 f"Say so and ask which one they mean."
             )
         elif task_done_result["status"] == "error":
-            system_prompt += (
-                "\n\n---\n## TASK COMPLETION ERROR\nSomething went wrong while trying to "
-                "update tasks.md. Tell the user and suggest they mark it manually or retry."
+            session_state.append(
+                "### TASK COMPLETION ERROR\n"
+                "Something went wrong while trying to update tasks.md. Tell the user "
+                "and suggest they mark it manually or retry."
             )
 
     # Step 2b: Fetch the article if the client passed a URL (used by news SUMMARY)
@@ -233,10 +261,11 @@ async def chat(req: ChatRequest):
         except Exception as e:
             logger.warning("article_fetcher errored: %s", e)
             article = {"ok": False, "reason": "internal fetch error"}
+        session_state.append("")
         if article["ok"]:
             article_block = article
-            system_prompt += (
-                f"\n\n---\n## SOURCE ARTICLE (extracted for you)\n"
+            session_state.append(
+                f"### SOURCE ARTICLE (extracted for you)\n"
                 f"URL: {article['url']}\n"
                 f"Title: {article['title']}\n\n"
                 f"{article['text']}\n\n"
@@ -244,14 +273,28 @@ async def chat(req: ChatRequest):
                 f"Do not invent details not present."
             )
         else:
-            system_prompt += (
-                f"\n\n---\n## ARTICLE FETCH FAILED\n"
+            session_state.append(
+                f"### ARTICLE FETCH FAILED\n"
                 f"URL: {req.article_url}\n"
                 f"Reason: {article.get('reason', 'unknown')}\n"
                 f"Tell the user you couldn't reach the article body (likely paywall or "
                 f"bot-blocked). Don't invent content. Offer to summarize from the "
                 f"headline alone if that's useful."
             )
+
+    # Compose the structured system prompt.
+    # Block 1: static intro + rules (rarely changes — part of cache prefix)
+    # Block 2: vault context (STABLE within a session — cache checkpoint here)
+    # Block 3: session state (temporal, connector, task_done, article — no cache)
+    system_prompt = [
+        {"type": "text", "text": static_intro},
+        {
+            "type": "text",
+            "text": f"## Current vault context\n{vault_context}",
+            "cache_control": {"type": "ephemeral"},
+        },
+        {"type": "text", "text": "\n".join(session_state)},
+    ]
 
     # Step 3: Build message list
     messages = list(req.conversation)

@@ -16,14 +16,16 @@ import config
 
 logger = logging.getLogger("atlas.budget")
 
-# Pricing per million tokens (input, output)
-_PRICING: dict[str, tuple[float, float]] = {
-    "claude-sonnet-5": (2.0, 10.0),       # Intro pricing through Aug 31 2026
-    "claude-haiku-4-5-20251001": (1.0, 5.0),
+# Pricing per million tokens: (input, output, cache_write, cache_read)
+# Cache write is 1.25x input; cache read is 0.10x input (per Anthropic).
+_PRICING: dict[str, tuple[float, float, float, float]] = {
+    "claude-sonnet-5":              (3.00, 15.00, 3.75, 0.30),
+    "claude-haiku-4-5-20251001":    (1.00,  5.00, 1.25, 0.10),
+    "claude-opus-4-5":              (15.0, 75.00, 18.75, 1.50),
 }
 
-# Fallback pricing for unknown models
-_DEFAULT_PRICING: tuple[float, float] = (3.0, 15.0)
+# Fallback pricing for unknown models — assume Sonnet-tier
+_DEFAULT_PRICING: tuple[float, float, float, float] = (3.00, 15.00, 3.75, 0.30)
 
 
 class BudgetTracker:
@@ -77,10 +79,23 @@ class BudgetTracker:
         except Exception as e:
             logger.error("Failed to save budget data: %s", e)
 
-    def record_usage(self, model: str, input_tokens: int, output_tokens: int):
+    def record_usage(
+        self,
+        model: str,
+        input_tokens: int,
+        output_tokens: int,
+        cache_creation_tokens: int = 0,
+        cache_read_tokens: int = 0,
+    ):
         """Record token usage for a model call. Returns current total spend."""
-        input_price, output_price = _PRICING.get(model, _DEFAULT_PRICING)
-        cost = (input_tokens * input_price + output_tokens * output_price) / 1_000_000
+        in_p, out_p, cw_p, cr_p = _PRICING.get(model, _DEFAULT_PRICING)
+        # `input_tokens` from Anthropic excludes cached tokens — bill them separately.
+        cost = (
+            input_tokens * in_p
+            + output_tokens * out_p
+            + cache_creation_tokens * cw_p
+            + cache_read_tokens * cr_p
+        ) / 1_000_000
 
         with self._lock:
             # Check if month rolled over
@@ -99,6 +114,8 @@ class BudgetTracker:
                 self._data["models"][model] = {
                     "input_tokens": 0,
                     "output_tokens": 0,
+                    "cache_creation_tokens": 0,
+                    "cache_read_tokens": 0,
                     "cost_usd": 0.0,
                     "calls": 0,
                 }
@@ -106,6 +123,8 @@ class BudgetTracker:
             entry = self._data["models"][model]
             entry["input_tokens"] += input_tokens
             entry["output_tokens"] += output_tokens
+            entry["cache_creation_tokens"] = entry.get("cache_creation_tokens", 0) + cache_creation_tokens
+            entry["cache_read_tokens"] = entry.get("cache_read_tokens", 0) + cache_read_tokens
             entry["cost_usd"] += cost
             entry["calls"] += 1
 

@@ -24,9 +24,15 @@ from services.budget import tracker as budget_tracker
 logger = logging.getLogger("atlas.llm")
 
 # ─── Route → Model mapping ───
+# Sonnet stays for actual reasoning (freeform chat, tone-matched drafts,
+# briefs). Haiku handles lookups/summaries of already-structured data —
+# cheaper AND fast enough on that shape of task.
 _MODEL_MAP: dict[str, str] = {
     "intent_classifier": config.ANTHROPIC_MODEL_FAST,
     "quick_ack": config.ANTHROPIC_MODEL_FAST,
+    "email_lookup": config.ANTHROPIC_MODEL_FAST,      # "what's in my inbox"
+    "calendar_lookup": config.ANTHROPIC_MODEL_FAST,   # "what's on my calendar"
+    "news_summary": config.ANTHROPIC_MODEL_FAST,      # summaries of extracted articles
     "freeform": config.ANTHROPIC_MODEL_REASONING,
     "file_summary": config.ANTHROPIC_MODEL_REASONING,
     "event_brief": config.ANTHROPIC_MODEL_REASONING,
@@ -53,7 +59,7 @@ def get_model_for_route(route: str) -> str:
 
 async def complete(
     messages: list[dict],
-    system: str = "",
+    system=None,   # str | list[dict] — list form enables prompt caching
     route: str = "freeform",
     max_tokens: int = 4096,
     temperature: Optional[float] = None,
@@ -76,12 +82,14 @@ async def complete(
 
     response = await client.messages.create(**kwargs)
 
-    # Track usage
+    # Track usage — include cache read/write breakdown for accurate cost
     usage = response.usage
     total_spend = budget_tracker.record_usage(
         model=model,
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
+        cache_creation_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
+        cache_read_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
     )
 
     result_text = ""
@@ -110,7 +118,7 @@ async def complete(
 
 async def stream(
     messages: list[dict],
-    system: str = "",
+    system=None,   # str | list[dict] — list form enables prompt caching
     route: str = "freeform",
     max_tokens: int = 4096,
     temperature: Optional[float] = None,
@@ -133,6 +141,8 @@ async def stream(
 
     input_tokens = 0
     output_tokens = 0
+    cache_creation_tokens = 0
+    cache_read_tokens = 0
 
     async with client.messages.stream(**kwargs) as stream_resp:
         async for event in stream_resp:
@@ -141,24 +151,32 @@ async def stream(
                     yield {"type": "text_delta", "text": event.delta.text}
 
             elif event.type == "message_start":
-                if hasattr(event.message, "usage"):
-                    input_tokens = event.message.usage.input_tokens
+                usage = getattr(event.message, "usage", None)
+                if usage:
+                    input_tokens = getattr(usage, "input_tokens", 0) or 0
+                    cache_creation_tokens = getattr(usage, "cache_creation_input_tokens", 0) or 0
+                    cache_read_tokens = getattr(usage, "cache_read_input_tokens", 0) or 0
 
             elif event.type == "message_delta":
                 if hasattr(event.usage, "output_tokens"):
                     output_tokens = event.usage.output_tokens
 
-    # Track usage after stream completes
+    # Track usage after stream completes. Cache reads are billed at 10% of the
+    # base input rate — meter them separately so the sparkline stays honest.
     total_spend = budget_tracker.record_usage(
         model=model,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
+        cache_creation_tokens=cache_creation_tokens,
+        cache_read_tokens=cache_read_tokens,
     )
 
     logger.info(
-        "LLM stream done: model=%s in=%d out=%d cost_this_month=$%.4f",
+        "LLM stream done: model=%s in=%d cache_w=%d cache_r=%d out=%d cost=$%.4f",
         model,
         input_tokens,
+        cache_creation_tokens,
+        cache_read_tokens,
         output_tokens,
         total_spend,
     )
@@ -168,6 +186,7 @@ async def stream(
         "model": model,
         "route": route,
         "input_tokens": input_tokens,
+        "cache_read_tokens": cache_read_tokens,
         "output_tokens": output_tokens,
         "monthly_spend": total_spend,
     }
