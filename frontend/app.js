@@ -69,9 +69,15 @@ document.addEventListener("DOMContentLoaded", () => {
     window.atlas.onStop(() => stopSpeaking());
   }
   document.addEventListener("keydown", (e) => {
+    const modalOpen = document.getElementById("task-modal").classList.contains("on");
     if (e.key === "Escape") {
-      if (document.getElementById("stage-overlay").classList.contains("on")) closeOverlay();
+      if (modalOpen) closeTaskModal();
+      else if (document.getElementById("stage-overlay").classList.contains("on")) closeOverlay();
       else if (state.processing || state.speaking) stopSpeaking();
+    }
+    if (e.key === "Enter" && modalOpen) {
+      e.preventDefault();
+      saveTaskModal();
     }
   });
 });
@@ -1103,20 +1109,47 @@ function startFocusTask(id) {
   sendChat(`Starting a focus block on: "${item.title}". Give me a quick plan of attack for it, then keep quiet unless something urgent comes in.`);
 }
 
-async function addTask() {
-  const title = prompt("Task name (short):");
-  if (!title || !title.trim()) return;
-  const description = prompt("One-line description (optional):", "") || "";
-  let priority = (prompt("Priority — HIGH / MEDIUM / LOW", "MEDIUM") || "MEDIUM").toUpperCase();
-  if (!["HIGH", "MEDIUM", "LOW"].includes(priority)) priority = "MEDIUM";
+// Electron blocks window.prompt() — use an in-app modal instead.
+function addTask() {
+  const modal = document.getElementById("task-modal");
+  document.getElementById("tm-title").value = "";
+  document.getElementById("tm-desc").value = "";
+  selectPriority("MEDIUM");
+  modal.classList.add("on");
+  setTimeout(() => document.getElementById("tm-title").focus(), 50);
+}
+
+function closeTaskModal() {
+  document.getElementById("task-modal").classList.remove("on");
+}
+
+function selectPriority(prio) {
+  document.querySelectorAll(".tm-prio-btn").forEach(b => {
+    b.classList.toggle("active", b.dataset.prio === prio);
+  });
+}
+
+async function saveTaskModal() {
+  const title = document.getElementById("tm-title").value.trim();
+  if (!title) {
+    document.getElementById("tm-title").focus();
+    return;
+  }
+  const description = document.getElementById("tm-desc").value.trim();
+  const priority = document.querySelector(".tm-prio-btn.active")?.dataset.prio || "MEDIUM";
 
   try {
     const r = await fetch(`${API}/tasks/add`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: title.trim(), description, priority }),
+      body: JSON.stringify({ title, description, priority }),
     });
-    if (r.ok) await loadTasks();
+    if (r.ok) {
+      closeTaskModal();
+      await loadTasks();
+    } else {
+      console.error("addTask failed:", await r.text());
+    }
   } catch (err) { console.error("addTask failed:", err); }
 }
 

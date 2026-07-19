@@ -445,6 +445,36 @@
     </div>
   </div>
 
+  <!-- Add-task modal (Electron disables window.prompt) -->
+  <div id="task-modal" class="task-modal">
+    <div class="tm-box">
+      <div class="tm-head">
+        <span>NEW TASK</span>
+        <button class="tm-close" onclick="closeTaskModal()">✕</button>
+      </div>
+      <div class="tm-row">
+        <label>Title</label>
+        <input id="tm-title" type="text" placeholder="Short task name" autocomplete="off">
+      </div>
+      <div class="tm-row">
+        <label>Description</label>
+        <input id="tm-desc" type="text" placeholder="One-line context (optional)" autocomplete="off">
+      </div>
+      <div class="tm-row">
+        <label>Priority</label>
+        <div class="tm-prio">
+          <button class="tm-prio-btn amber" data-prio="HIGH" onclick="selectPriority('HIGH')">HIGH</button>
+          <button class="tm-prio-btn active" data-prio="MEDIUM" onclick="selectPriority('MEDIUM')">MEDIUM</button>
+          <button class="tm-prio-btn dim" data-prio="LOW" onclick="selectPriority('LOW')">LOW</button>
+        </div>
+      </div>
+      <div class="tm-foot">
+        <button class="tm-cancel" onclick="closeTaskModal()">CANCEL</button>
+        <button class="tm-save" onclick="saveTaskModal()">SAVE TO TASKS.MD</button>
+      </div>
+    </div>
+  </div>
+
   <!-- frame corners -->
   <div class="frame-c tl"></div>
   <div class="frame-c tr"></div>
