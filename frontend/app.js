@@ -8,10 +8,14 @@ const API = window.location.origin;
 const COLORS = { cy: "#4fd1ff", am: "#ffb547", gr: "#3fd98a" };
 
 // ── AUDIO CONTEXT (Web Audio — bypasses system audio hooks) ──
+// Don't force a sample rate — let the browser use the system default (typically
+// 44.1/48kHz) and rely on Web Audio's built-in resampling of the 24kHz WAV.
+// Forcing 24kHz on a system that runs at 48kHz makes the *entire* output pipeline
+// resample continuously, which introduces the buzzing/vibrating artifact.
 let _audioCtx = null;
 function getAudioContext() {
   if (!_audioCtx || _audioCtx.state === "closed") {
-    _audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+    _audioCtx = new (window.AudioContext || window.webkitAudioContext)();
   }
   if (_audioCtx.state === "suspended") _audioCtx.resume();
   return _audioCtx;
@@ -262,13 +266,26 @@ async function sendChat(message, route, extras) {
             // live preview in the quote line while thinking
             setOrbState("thinking", `“${trimForQuote(fullResponse)}”`);
 
-            if (!firstChunkSent && !state.muted && fullResponse.length > 20) {
-              const sentenceEnd = fullResponse.search(/[.!?\n]\s/);
-              if (sentenceEnd > 10) {
-                const cleaned = stripMarkdownForSpeech(fullResponse.substring(0, sentenceEnd + 1));
-                const firstChunkText = splitIntoSpeechChunks(cleaned)[0];
-                if (firstChunkText) {
-                  firstChunkPromise = fetchTTSAudio(firstChunkText);
+            // Aggressive early trigger — fire on any sentence end, or on a
+            // clause break after 25 chars, or force a break after 100 chars.
+            // Keeps first-chunk small so Kokoro synth finishes fast.
+            if (!firstChunkSent && !state.muted && fullResponse.length > 12) {
+              let cut = -1;
+              const sentenceEnd = fullResponse.search(/[.!?\n](\s|$)/);
+              if (sentenceEnd > 8) cut = sentenceEnd + 1;
+              else if (fullResponse.length > 25) {
+                const clauseEnd = fullResponse.search(/[,;:](\s|$)/);
+                if (clauseEnd > 15) cut = clauseEnd + 1;
+              }
+              if (cut < 0 && fullResponse.length > 100) {
+                cut = fullResponse.lastIndexOf(" ", 100);
+                if (cut < 0) cut = 100;
+              }
+              if (cut > 0) {
+                const raw = fullResponse.substring(0, cut);
+                const cleaned = stripMarkdownForSpeech(raw).trim();
+                if (cleaned.length > 4) {
+                  firstChunkPromise = fetchTTSAudio(cleaned);
                   firstChunkSent = true;
                 }
               }
@@ -411,10 +428,9 @@ function playAudioBlob(blob) {
       const audioBuf = await ctx.decodeAudioData(arrayBuf);
       const source = ctx.createBufferSource();
       source.buffer = audioBuf;
-      const gain = ctx.createGain();
-      gain.gain.value = 1.3;
-      source.connect(gain);
-      gain.connect(ctx.destination);
+      // No gain boost — Kokoro output is already normalized. Boosting caused
+      // hard-clipping on peaks and produced the buzzing/vibrating distortion.
+      source.connect(ctx.destination);
       state.currentAudio = source;
       source.onended = () => resolve();
       source.start(0);
