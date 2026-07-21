@@ -18,6 +18,7 @@ from services import llm
 from services import vault as vault_service
 from services import tasks_file
 from services import dismisser
+from services import scheduled_tasks
 from services import article_fetcher
 from services.budget import tracker as budget_tracker
 from routes.events import ws_manager
@@ -151,6 +152,8 @@ async def chat(req: ChatRequest):
                 route = "email_lookup"       # simple file lookup → Haiku
             elif intent in ("task_add", "task_done", "mark_done", "task_list"):
                 route = "quick_ack"
+            elif intent == "scheduled_query":
+                route = "freeform"  # Reading + presenting a brief benefits from Sonnet
             elif intent in ("mute", "sync", "mode_switch"):
                 route = "quick_ack"
             else:
@@ -217,6 +220,26 @@ async def chat(req: ChatRequest):
             logger.warning("mark_done handling failed: %s", e)
             task_done_result = {"status": "error", "reason": str(e)}
 
+    # Step 1c: Handle scheduled task queries — check today's saved output first,
+    # trigger locally if we know how, otherwise say honestly it hasn't run yet.
+    scheduled_result: Optional[dict] = None
+    if intent_name == "scheduled_query":
+        try:
+            match = await scheduled_tasks.match_task(req.message)
+            task = match.get("task")
+            conf = match.get("confidence", 0)
+            if task and conf >= 0.55:
+                output = scheduled_tasks.get_today(task)
+                scheduled_result = {"status": "found_today" if output["exists"] else "not_run_today",
+                                    "task": task, "output": output}
+            elif task:
+                scheduled_result = {"status": "low_confidence", "task": task, "confidence": conf}
+            else:
+                scheduled_result = {"status": "no_match", "candidates": match.get("candidates", [])[:6]}
+        except Exception as e:
+            logger.warning("scheduled_query handling failed: %s", e)
+            scheduled_result = {"status": "error", "reason": str(e)}
+
     # Step 2: Build the STATIC block (identity, capabilities, rules) with the
     # placeholder still in place — we split at it below so the vault block can
     # get its own cache checkpoint.
@@ -277,6 +300,61 @@ async def chat(req: ChatRequest):
                 f"### MARK-DONE ERROR\n"
                 f"Something went wrong: {task_done_result.get('reason', 'unknown error')}. "
                 f"Tell the user and suggest they mark it manually or retry."
+            )
+
+    if scheduled_result:
+        session_state.append("")
+        s = scheduled_result["status"]
+        if s == "found_today":
+            t = scheduled_result["task"]
+            o = scheduled_result["output"]
+            # Trim overly long content so we don't blow the context window
+            content = o["content"]
+            if len(content) > 12000:
+                content = content[:12000] + "\n\n[...truncated for length]"
+            session_state.append(
+                f"### SCHEDULED TASK · {t['name'].upper()} · TODAY'S OUTPUT\n"
+                f"File: {o['path']}\n"
+                f"Date: {o['date']}\n\n"
+                f"---\n{content}\n---\n\n"
+                f"Read this back to the user in a concise summary. Cite specifics from it. "
+                f"Don't invent anything not in the file. If the user asks for more detail, "
+                f"quote directly from the content above."
+            )
+        elif s == "not_run_today":
+            t = scheduled_result["task"]
+            o = scheduled_result["output"]
+            recent = o.get("most_recent")
+            session_state.append(
+                f"### SCHEDULED TASK · {t['name'].upper()} · NOT RUN TODAY\n"
+                f"Task: {t['name']} — {t['description']}\n"
+                f"Expected file: {o['expected_path']}\n"
+                f"Frequency: {t['frequency']}\n"
+                f"Most recent output: {recent or 'none on record'}\n\n"
+                f"Tell the user honestly that today's version hasn't been generated yet. "
+                f"If a previous run exists, offer to read the most recent one. Do NOT invent "
+                f"a fresh brief — you don't have the source data those scheduled tasks pull from."
+            )
+        elif s == "low_confidence":
+            t = scheduled_result["task"]
+            session_state.append(
+                f"### SCHEDULED TASK MATCH UNSURE\n"
+                f"The user might mean: {t['name']}. Confidence "
+                f"{scheduled_result['confidence']:.0%}. Ask which one they want to see."
+            )
+        elif s == "no_match":
+            cands = scheduled_result.get("candidates", [])
+            names = "\n".join(f"- {c['name']} — {c['description']}" for c in cands)
+            session_state.append(
+                f"### SCHEDULED TASK MATCH FAILED\n"
+                f"No confident match to the user's phrase. Registered scheduled tasks:\n"
+                f"{names}\n"
+                f"Tell them the list and ask which one they want."
+            )
+        elif s == "error":
+            session_state.append(
+                f"### SCHEDULED TASK ERROR\n"
+                f"Registry lookup failed: {scheduled_result.get('reason', 'unknown')}."
             )
 
     # Step 2b: Fetch the article if the client passed a URL (used by news SUMMARY)
