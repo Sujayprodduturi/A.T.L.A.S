@@ -13,4 +13,6 @@ contextBridge.exposeInMainWorld("atlas", {
   node: process.versions.node,
   version: "4.0.0",
   onStop: (callback) => ipcRenderer.on("atlas:stop", callback),
+  // Bring the ATLAS window to the foreground (used when wake word fires)
+  requestFocus: () => ipcRenderer.send("atlas:focus-request"),
 });

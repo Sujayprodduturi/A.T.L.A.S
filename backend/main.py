@@ -22,7 +22,10 @@ from routes.events import router as events_router, ws_manager
 from routes.metrics import router as metrics_router
 from services import scheduler
 from services import intel_scanner
+from services import wake
 from services.agent_registry import registry as agent_registry
+
+import asyncio as _asyncio
 
 logging.basicConfig(
     level=logging.INFO,
@@ -39,8 +42,30 @@ async def lifespan(app: FastAPI):
     agent_registry.attach_ws(ws_manager)
     intel_scanner.attach_ws(ws_manager)
     await scheduler.start(ws_manager)
+
+    # Wake word listener — bridges "Hey ATLAS" detection to a WebSocket
+    # broadcast the renderer picks up. Uses run_coroutine_threadsafe so the
+    # openWakeWord callback (running on a sounddevice thread) can safely
+    # schedule work on the main event loop.
+    main_loop = _asyncio.get_running_loop()
+
+    def _on_wake():
+        async def _broadcast():
+            await ws_manager.broadcast({
+                "event": "wake_word",
+                "data": {"phrase": "hey atlas"},
+            })
+            agent_registry.update("vox", line="Wake word triggered")
+        try:
+            _asyncio.run_coroutine_threadsafe(_broadcast(), main_loop)
+        except Exception as e:
+            logging.getLogger("atlas.wake").warning("wake dispatch failed: %s", e)
+
+    wake.start_listener(on_wake=_on_wake)
+
     yield
     # ── Shutdown ──
+    wake.stop_listener()
     await scheduler.stop()
     stop_watcher()
 

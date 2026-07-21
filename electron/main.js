@@ -7,7 +7,7 @@
  * 4. On close → kills Python process
  */
 
-const { app, BrowserWindow, globalShortcut } = require("electron");
+const { app, BrowserWindow, globalShortcut, ipcMain } = require("electron");
 const { spawn } = require("child_process");
 const path = require("path");
 const http = require("http");
@@ -182,6 +182,17 @@ app.whenReady().then(async () => {
   // Setup tray + hotkey
   setupTray(mainWindow, app);
   registerHotkey(mainWindow);
+
+  // Wake-word IPC: when the renderer receives the wake WS event, it calls
+  // atlas.requestFocus(). Bring the window to the foreground so Wispr Flow
+  // or the mic input can capture the user's speech.
+  ipcMain.on("atlas:focus-request", () => {
+    if (!mainWindow) return;
+    if (!mainWindow.isVisible()) mainWindow.show();
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+    mainWindow.moveTop();
+  });
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {

@@ -454,7 +454,16 @@ function setVoxBadge(text, live) {
 
 async function startRecording() {
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    // Disable Chrome's aggressive audio processing on the mic — it enables
+    // Windows Voice Communications mode which double-processes anything
+    // Wispr Flow is also trying to capture. Kokoro STT works fine on raw audio.
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
     state.mediaRecorder = new MediaRecorder(stream);
     state.audioChunks = [];
     state.mediaRecorder.ondataavailable = (e) => {
@@ -1544,6 +1553,13 @@ function connectWS() {
             updateGreeting();
           }
           setTimeout(loadTasks, 5_000);
+        } else if (msg.event === "wake_word") {
+          // "Hey ATLAS" fired from the wake listener — bring window forward
+          // (Electron IPC) and start recording so the user can just speak.
+          window.atlas?.requestFocus?.();
+          if (!state.recording && !state.processing && !state.speaking) {
+            startRecording();
+          }
         } else if (msg.event === "item_dismissed") {
           // Chat marked an email read or dismissed an event — strike + drop
           const item = state.items.find(i => i.id === msg.data.id);
