@@ -206,7 +206,7 @@ Valid intents:
 - "email_send" — wants to send or draft an email
 - "calendar" — wants to see schedule, events
 - "task_add" — wants to add a task to their list
-- "task_done" — user says a task is finished ("done with X", "finished the Y", "mark X done", "I've completed Z")
+- "mark_done" — user says something is finished/handled: a task, an unread email, or an event on the dashboard. Phrases like "done with X", "finished the Y", "mark X done", "I've completed Z", "mark that email read", "dismiss the fundraiser event"
 - "task_list" — wants to see current tasks/priorities
 - "news" — wants news or competitor intel
 - "agents_run" — wants to trigger a managed agent

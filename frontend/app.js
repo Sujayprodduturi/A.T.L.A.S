@@ -1544,6 +1544,19 @@ function connectWS() {
             updateGreeting();
           }
           setTimeout(loadTasks, 5_000);
+        } else if (msg.event === "item_dismissed") {
+          // Chat marked an email read or dismissed an event — strike + drop
+          const item = state.items.find(i => i.id === msg.data.id);
+          if (item) {
+            item.done = true;
+            renderCards();
+            updateGreeting();
+          }
+          // After a beat, drop dismissed emails/events from the list entirely
+          setTimeout(() => {
+            state.items = state.items.filter(i => i.id !== msg.data.id);
+            renderCards();
+          }, 4_000);
         }
       } catch (_) {}
     };

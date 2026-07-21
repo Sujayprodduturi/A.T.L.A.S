@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from services import llm
 from services import vault as vault_service
 from services import tasks_file
+from services import dismisser
 from services import article_fetcher
 from services.budget import tracker as budget_tracker
 from routes.events import ws_manager
@@ -148,7 +149,7 @@ async def chat(req: ChatRequest):
                 route = "news_summary"       # news questions → Haiku
             elif intent == "vault_read":
                 route = "email_lookup"       # simple file lookup → Haiku
-            elif intent in ("task_add", "task_done", "task_list"):
+            elif intent in ("task_add", "task_done", "mark_done", "task_list"):
                 route = "quick_ack"
             elif intent in ("mute", "sync", "mode_switch"):
                 route = "quick_ack"
@@ -167,31 +168,54 @@ async def chat(req: ChatRequest):
         # Legacy callers with explicit route + article — override to Haiku
         route = "news_summary"
 
-    # Step 1b: If intent is task_done, resolve the task inline and pin the result
-    # into the system prompt so Sonnet reports the outcome accurately.
+    # Step 1b: Handle mark-done inline (was task_done). Unified across tasks,
+    # emails, and events — the dismisser fuzzy-matches to any open item, then
+    # runs the right action (delete line / mark read / dismiss). Result is
+    # pinned into the system prompt so the model reports outcomes accurately.
     task_done_result: Optional[dict] = None
-    if intent_info and intent_info.get("intent") == "task_done":
+    intent_name = (intent_info or {}).get("intent")
+    if intent_name in ("mark_done", "task_done"):
         try:
-            match = await tasks_file.match_task(req.message)
-            if match.get("task") and match.get("confidence", 0) >= 0.6:
-                removed = tasks_file.complete_task(match["task"]["id"])
-                if removed:
-                    task_done_result = {"status": "completed", "task": removed}
-                    await ws_manager.broadcast({
-                        "event": "task_completed",
-                        "data": {"id": removed["id"], "title": removed["title"]},
-                    })
-            elif match.get("task"):
+            match_result = await dismisser.match(req.message)
+            item = match_result.get("item")
+            conf = match_result.get("confidence", 0)
+            if item and conf >= 0.6:
+                outcome = await dismisser.dismiss(item)
+                if "error" not in outcome:
+                    task_done_result = {"status": "completed", "outcome": outcome}
+                    # Broadcast the right event so the UI updates immediately
+                    if outcome["kind"] == "task":
+                        await ws_manager.broadcast({
+                            "event": "task_completed",
+                            "data": {"id": outcome["id"], "title": outcome["title"]},
+                        })
+                    else:
+                        # Frontend card ids: `email-<gmailId>` and `event-<calId>`
+                        card_id = f"{outcome['kind']}-{outcome['id']}"
+                        await ws_manager.broadcast({
+                            "event": "item_dismissed",
+                            "data": {
+                                "id": card_id,
+                                "kind": outcome["kind"],
+                                "title": outcome["title"],
+                            },
+                        })
+                else:
+                    task_done_result = {"status": "error", "reason": outcome["error"]}
+            elif item:
                 task_done_result = {
                     "status": "low_confidence",
-                    "task": match["task"],
-                    "confidence": match.get("confidence", 0),
+                    "item": item,
+                    "confidence": conf,
                 }
             else:
-                task_done_result = {"status": "no_match", "candidates": match.get("candidates", [])[:5]}
+                task_done_result = {
+                    "status": "no_match",
+                    "candidates": match_result.get("candidates", [])[:6],
+                }
         except Exception as e:
-            logger.warning("task_done handling failed: %s", e)
-            task_done_result = {"status": "error"}
+            logger.warning("mark_done handling failed: %s", e)
+            task_done_result = {"status": "error", "reason": str(e)}
 
     # Step 2: Build the STATIC block (identity, capabilities, rules) with the
     # placeholder still in place — we split at it below so the vault block can
@@ -220,37 +244,39 @@ async def chat(req: ChatRequest):
 
     if task_done_result:
         session_state.append("")
-        if task_done_result["status"] == "completed":
-            t = task_done_result["task"]
+        status = task_done_result["status"]
+        if status == "completed":
+            out = task_done_result["outcome"]
             session_state.append(
-                f"### JUST-COMPLETED TASK\n"
-                f"You just marked this task as done in tasks.md and removed its line:\n"
-                f"- [{t['priority']}] {t['title']} — {t['description']}\n"
-                f"Confirm briefly and warmly. Don't restate the task's full description."
+                f"### JUST-COMPLETED · {out['kind'].upper()}\n"
+                f"You just handled this item and the UI card was dismissed:\n"
+                f"- {out['title']}\n"
+                f"Action taken: {out['action']}.\n"
+                f"Confirm briefly and warmly. One short sentence, no restating the title in full."
             )
-        elif task_done_result["status"] == "low_confidence":
-            t = task_done_result["task"]
+        elif status == "low_confidence":
+            it = task_done_result["item"]
             session_state.append(
-                f"### TASK MATCH NEEDS CONFIRMATION\n"
-                f"The user's phrase could refer to this open task, but confidence is low "
-                f"({task_done_result['confidence']:.0%}):\n"
-                f"- [{t['priority']}] {t['title']}\n"
+                f"### MATCH NEEDS CONFIRMATION\n"
+                f"The user's phrase could refer to this open {it['kind']}, but confidence "
+                f"is low ({task_done_result['confidence']:.0%}):\n"
+                f"- {it['title']}\n"
                 f"Ask the user briefly if this is the one to mark done."
             )
-        elif task_done_result["status"] == "no_match":
+        elif status == "no_match":
             cands = task_done_result.get("candidates", [])
-            titles = "\n".join(f"- {c['title']}" for c in cands)
+            titles = "\n".join(f"- [{c['kind']}] {c['title']}" for c in cands)
             session_state.append(
-                f"### NO TASK MATCH\n"
-                f"You couldn't confidently match the user's phrase to any open task in "
-                f"tasks.md. Current open tasks:\n{titles}\n"
+                f"### NO MATCH FOR MARK-DONE\n"
+                f"You couldn't confidently match the user's phrase to any open item. "
+                f"Current open items:\n{titles}\n"
                 f"Say so and ask which one they mean."
             )
-        elif task_done_result["status"] == "error":
+        elif status == "error":
             session_state.append(
-                "### TASK COMPLETION ERROR\n"
-                "Something went wrong while trying to update tasks.md. Tell the user "
-                "and suggest they mark it manually or retry."
+                f"### MARK-DONE ERROR\n"
+                f"Something went wrong: {task_done_result.get('reason', 'unknown error')}. "
+                f"Tell the user and suggest they mark it manually or retry."
             )
 
     # Step 2b: Fetch the article if the client passed a URL (used by news SUMMARY)
