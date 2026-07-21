@@ -68,6 +68,27 @@ document.addEventListener("DOMContentLoaded", () => {
   if (window.atlas && window.atlas.onStop) {
     window.atlas.onStop(() => stopSpeaking());
   }
+
+  // Auto-focus the command input so Wispr Flow (Ctrl+Win) types straight into it
+  // without needing to click first. Re-focus whenever the window regains focus.
+  const focusInput = () => {
+    const modalOpen = document.getElementById("task-modal")?.classList.contains("on");
+    const overlayOpen = document.getElementById("stage-overlay")?.classList.contains("on");
+    if (modalOpen || overlayOpen) return;
+    const active = document.activeElement;
+    if (active && ["INPUT", "TEXTAREA"].includes(active.tagName)) return;
+    document.getElementById("cmd-input")?.focus();
+  };
+  focusInput();
+  window.addEventListener("focus", focusInput);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) focusInput();
+  });
+  // Clicking anywhere non-interactive returns focus to the input
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("input, textarea, button, [contenteditable]")) return;
+    focusInput();
+  });
   document.addEventListener("keydown", (e) => {
     const modalOpen = document.getElementById("task-modal").classList.contains("on");
     if (e.key === "Escape") {

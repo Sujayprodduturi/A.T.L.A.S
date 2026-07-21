@@ -40,7 +40,6 @@ a:hover { color: var(--cy-soft); }
 @keyframes rotate-rev { from { transform: rotate(0); } to { transform: rotate(-360deg); } }
 @keyframes wave { 0%,100% { transform: scaleY(.3); } 50% { transform: scaleY(1); } }
 @keyframes dash-flow { to { stroke-dashoffset: -40; } }
-@keyframes scan { 0% { transform: translateY(-120px); } 100% { transform: translateY(1200px); } }
 @keyframes fade-in-up { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes rec-pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(63,217,138,0); } 50% { box-shadow: 0 0 12px 3px rgba(63,217,138,.4); } }
 
@@ -66,11 +65,12 @@ a:hover { color: var(--cy-soft); }
   pointer-events: none;
 }
 
-.scan-line {
-  position: absolute; left: 0; right: 0; top: 0; height: 2px;
-  background: linear-gradient(90deg, transparent, rgba(79,209,255,.4), transparent);
-  animation: scan 9s linear infinite;
-  pointer-events: none; opacity: .5;
+/* scan-line removed — replaced with a subtle static shimmer at the top */
+.grid-bg::after {
+  content: '';
+  position: absolute; left: 0; right: 0; top: 0; height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(79,209,255,.28), transparent);
+  pointer-events: none;
 }
 
 .vignette {
