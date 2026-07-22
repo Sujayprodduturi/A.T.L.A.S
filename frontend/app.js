@@ -163,9 +163,9 @@ function updateGreeting() {
 // ═══════════════════════════════════════════════════════════
 
 const ORB_STATES = {
-  standby:   { color: COLORS.cy, tag: "STANDBY",   quote: "“Standing by for your command, sir.”", wave: false },
-  listening: { color: COLORS.gr, tag: "LISTENING", quote: "“Go ahead, Sujay — I’m listening.”",   wave: true },
-  thinking:  { color: COLORS.am, tag: "THINKING",  quote: "“One moment — cross-referencing the vault…”", wave: false },
+  standby:   { color: COLORS.cy, tag: "STANDBY",   quote: `"Standing by for your command, sir."`, wave: false },
+  listening: { color: COLORS.gr, tag: "LISTENING", quote: `"Go ahead, Sujay — I'm listening."`,   wave: true },
+  thinking:  { color: COLORS.am, tag: "THINKING",  quote: `"One moment — cross-referencing the vault…"`, wave: false },
   speaking:  { color: COLORS.am, tag: "SPEAKING",  quote: "",                                      wave: true },
 };
 
@@ -216,13 +216,13 @@ document.addEventListener("DOMContentLoaded", () => {
 async function sendChat(message, route, extras) {
   if (state.processing) return;
 
-  state.conversation.push({ role: “user”, content: message });
+  state.conversation.push({ role: "user", content: message });
   state.processing = true;
-  setOrbState(“thinking”, extras?.articleUrl
-    ? “”Fetching the article…””
+  setOrbState("thinking", extras?.articleUrl
+    ? `"Fetching the article…"`
     : undefined);
   setCoreThought(`▸ ${message.slice(0, 90)}`);
-  document.getElementById(“core-load”).textContent = “ACTIVE”;
+  document.getElementById("core-load").textContent = "ACTIVE";
 
   const body = { message, conversation: state.conversation.slice(-10) };
   if (route) body.route = route;
@@ -240,8 +240,8 @@ async function sendChat(message, route, extras) {
     state.abortController = new AbortController();
 
     const resp = await fetch(`${API}/chat`, {
-      method: “POST”,
-      headers: { “Content-Type”: “application/json” },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
       signal: state.abortController.signal,
     });
@@ -261,7 +261,7 @@ async function sendChat(message, route, extras) {
       if (state.muted) return;
       state.speaking = true;
       state.ttsAborted = false;
-      setVoxBadge(“SPEAKING”, true);
+      setVoxBadge("SPEAKING", true);
 
       while (true) {
         if (state.ttsAborted) break;
@@ -269,7 +269,7 @@ async function sendChat(message, route, extras) {
           const entry = ttsQueue.shift();
           if (!playbackStarted) {
             playbackStarted = true;
-            setOrbState(“speaking”);
+            setOrbState("speaking");
           }
           const blob = await entry.blobPromise;
           if (blob && !state.ttsAborted) await playAudioBlob(blob);
@@ -282,8 +282,8 @@ async function sendChat(message, route, extras) {
 
       state.speaking = false;
       state.currentAudio = null;
-      setVoxBadge(“READY”, false);
-      document.getElementById(“core-load”).textContent = “STANDBY”;
+      setVoxBadge("READY", false);
+      document.getElementById("core-load").textContent = "STANDBY";
     };
 
     function enqueueSentences(text, force) {
@@ -310,26 +310,26 @@ async function sendChat(message, route, extras) {
     let playbackPromise = null;
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
-    let fullResponse = “”;
-    let buffer = “”;
+    let fullResponse = "";
+    let buffer = "";
 
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(“\n”);
+      const lines = buffer.split("\n");
       buffer = lines.pop();
 
       for (const line of lines) {
-        if (!line.startsWith(“data: “)) continue;
+        if (!line.startsWith("data: ")) continue;
         const payload = line.slice(6).trim();
-        if (!payload || payload === “[DONE]”) continue;
+        if (!payload || payload === "[DONE]") continue;
         try {
           const evt = JSON.parse(payload);
-          if (evt.type === “text_delta”) {
+          if (evt.type === "text_delta") {
             fullResponse += evt.text;
             if (!playbackStarted) {
-              setOrbState(“thinking”, `”${trimForQuote(fullResponse)}”`);
+              setOrbState("thinking", `"${trimForQuote(fullResponse)}"`);
             }
             // Queue completed sentences for TTS as they arrive
             if (!state.muted) {
@@ -338,13 +338,13 @@ async function sendChat(message, route, extras) {
                 playbackPromise = playbackLoop();
               }
             }
-          } else if (evt.type === “article_fetched”) {
-            setOrbState(“thinking”, `”Read ${evt.chars.toLocaleString()} chars. Composing…”`);
-          } else if (evt.type === “article_failed”) {
-            setOrbState(“thinking”, “”Couldn't reach that article — summarizing from headline.””);
-          } else if (evt.type === “error”) {
-            fullResponse = `Error: ${evt.message || “Unknown error”}`;
-            setOrbState(“standby”, `”${trimForQuote(fullResponse)}”`);
+          } else if (evt.type === "article_fetched") {
+            setOrbState("thinking", `"Read ${evt.chars.toLocaleString()} chars. Composing…"`);
+          } else if (evt.type === "article_failed") {
+            setOrbState("thinking", `"Couldn't reach that article — summarizing from headline."`);
+          } else if (evt.type === "error") {
+            fullResponse = `Error: ${evt.message || "Unknown error"}`;
+            setOrbState("standby", `"${trimForQuote(fullResponse)}"`);
           }
         } catch (_) { /* skip malformed lines */ }
       }
@@ -360,24 +360,24 @@ async function sendChat(message, route, extras) {
     ttsStreamDone = true;
 
     if (fullResponse) {
-      state.conversation.push({ role: “assistant”, content: fullResponse });
+      state.conversation.push({ role: "assistant", content: fullResponse });
       if (playbackPromise) {
         await playbackPromise;
-        setOrbState(“standby”, `”${trimForQuote(fullResponse)}”`);
+        setOrbState("standby", `"${trimForQuote(fullResponse)}"`);
       } else if (state.muted) {
-        setOrbState(“standby”, `”${trimForQuote(fullResponse)}”`);
+        setOrbState("standby", `"${trimForQuote(fullResponse)}"`);
       }
     }
   } catch (err) {
-    if (err.name !== “AbortError”) {
-      setOrbState(“standby”, `”Connection error: ${err.message}”`);
+    if (err.name !== "AbortError") {
+      setOrbState("standby", `"Connection error: ${err.message}"`);
     }
   } finally {
     state.processing = false;
     state.abortController = null;
     if (!state.speaking) {
-      document.getElementById(“core-load”).textContent = “STANDBY”;
-      if (state.orb === “thinking”) setOrbState(“standby”);
+      document.getElementById("core-load").textContent = "STANDBY";
+      if (state.orb === "thinking") setOrbState("standby");
     }
   }
 }
@@ -398,7 +398,7 @@ async function speak(text, prefetchedFirstBlob, displayText) {
   if (state.muted || !text) return;
   state.speaking = true;
   state.ttsAborted = false;
-  setOrbState("speaking", `“${trimForQuote(displayText || text)}”`);
+  setOrbState("speaking", `"${trimForQuote(displayText || text)}"`);
   setVoxBadge("SPEAKING", true);
 
   const chunks = splitIntoSpeechChunks(text);
@@ -424,7 +424,7 @@ async function speak(text, prefetchedFirstBlob, displayText) {
   state.currentAudio = null;
   setVoxBadge("READY", false);
   document.getElementById("core-load").textContent = "STANDBY";
-  setOrbState("standby", `“${trimForQuote(displayText || text)}”`);
+  setOrbState("standby", `"${trimForQuote(displayText || text)}"`);
 }
 
 function stopAudioOnly() {
@@ -539,7 +539,7 @@ async function startRecording() {
     setOrbState("listening");
   } catch (err) {
     console.error("Mic access denied:", err);
-    setOrbState("standby", "“Microphone access denied, sir. Please allow mic access.”");
+    setOrbState("standby", `"Microphone access denied, sir. Please allow mic access."`);
   }
 }
 
@@ -554,7 +554,7 @@ function stopRecording(discard) {
 }
 
 async function transcribeAudio(blob) {
-  setOrbState("thinking", "“Transcribing…”");
+  setOrbState("thinking", `"Transcribing…"`);
   try {
     const form = new FormData();
     form.append("audio", blob, "recording.webm");
@@ -565,11 +565,11 @@ async function transcribeAudio(blob) {
       document.getElementById("cmd-input").value = "";
       sendChat(data.text);
     } else {
-      setOrbState("standby", "“I didn’t catch that, sir.”");
+      setOrbState("standby", `"I didn't catch that, sir."`);
     }
   } catch (err) {
     console.error("STT error:", err);
-    setOrbState("standby", "“Transcription failed — please type your command.”");
+    setOrbState("standby", `"Transcription failed — please type your command."`);
   }
 }
 
