@@ -25,11 +25,16 @@ logger = logging.getLogger("atlas.dismisser")
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
-async def _list_open_items() -> list[dict]:
-    """Merge everything the user might refer to when they say 'mark X done'."""
+async def _list_open_items(ui_items: list[dict] | None = None) -> list[dict]:
+    """Merge everything the user might refer to when they say 'mark X done'.
+
+    If *ui_items* is provided (from the frontend's visible card list), use those
+    directly — they are what the user actually sees on screen, so matching against
+    them is strictly more accurate than re-fetching.
+    """
     items: list[dict] = []
 
-    # Tasks
+    # Tasks — always from the authoritative file
     for t in tasks_file.read_tasks():
         items.append({
             "kind": "task",
@@ -38,10 +43,23 @@ async def _list_open_items() -> list[dict]:
             "detail": t.get("description", ""),
         })
 
-    # Unread emails
+    # If the frontend sent its visible items, prefer those for emails/events
+    if ui_items:
+        for ui in ui_items:
+            kind = ui.get("kind")
+            if kind in ("email", "event"):
+                items.append({
+                    "kind": kind,
+                    "id": ui.get("id", "").replace(f"{kind}-", "", 1),
+                    "title": ui.get("title", ""),
+                    "detail": ui.get("meta", ""),
+                })
+        return items
+
+    # Fallback: fetch from APIs (wider window than before)
     try:
         from services import gmail_client
-        emails = await gmail_client.list_unread(max_results=8)
+        emails = await gmail_client.list_unread(max_results=20)
         for m in emails:
             from_clean = re.sub(r"\s*<[^>]+>$", "", m.get("from", "")).strip()
             items.append({
@@ -53,17 +71,14 @@ async def _list_open_items() -> list[dict]:
     except Exception as e:
         logger.debug("email listing skipped: %s", e)
 
-    # Today's events (upcoming only — past events aren't really dismissable)
+    # All of today's events (including past — user may want to dismiss them)
     try:
         from services.calendar_client import get_today_events
         events = await get_today_events()
-        now = datetime.now(timezone.utc)
         for e in events:
             try:
                 start = datetime.fromisoformat(e["start"].replace("Z", "+00:00"))
             except (KeyError, ValueError, TypeError):
-                continue
-            if start < now - timedelta(hours=1):
                 continue
             items.append({
                 "kind": "event",
@@ -77,12 +92,12 @@ async def _list_open_items() -> list[dict]:
     return items
 
 
-async def match(phrase: str) -> dict:
+async def match(phrase: str, ui_items: list[dict] | None = None) -> dict:
     """Pick the single dismissible item the user means. Returns:
       {"item": {kind, id, title, detail}, "confidence": 0..1, "all": [...]}
       {"item": None, "candidates": [...], "confidence": 0..1}
     """
-    items = await _list_open_items()
+    items = await _list_open_items(ui_items)
     if not items:
         return {"item": None, "candidates": [], "confidence": 0.0,
                 "reason": "no open items"}

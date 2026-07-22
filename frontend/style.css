@@ -471,7 +471,7 @@ a:hover { color: var(--cy-soft); }
   font: 400 10px var(--mono); color: rgba(207,230,245,.45); letter-spacing: .1em; flex: none;
 }
 .ov-msg .subj { font: 500 12.5px/1.4 var(--sans); color: var(--tx-hi); margin-bottom: 4px; }
-.ov-msg .body { font: 400 12px/1.55 var(--sans); color: rgba(230,244,255,.78); }
+.ov-msg .body { font: 400 12px/1.55 var(--sans); color: rgba(230,244,255,.78); white-space: pre-wrap; word-break: break-word; }
 
 .ov-attendee {
   display: flex; justify-content: space-between; align-items: baseline;
@@ -683,6 +683,10 @@ a:hover { color: var(--cy-soft); }
 .card .meta { font: 400 11px/1.5 var(--sans); color: rgba(207,230,245,.6); }
 .card-btns { display: flex; gap: 5px; margin-top: 9px; flex-wrap: wrap; }
 .card.done .card-btns { display: none; }
+.card-section-label {
+  font: 600 8px var(--mono); letter-spacing: .32em; color: rgba(79,209,255,.45);
+  padding: 10px 0 4px; border-top: 1px solid rgba(79,209,255,.08); margin-top: 4px;
+}
 .cbtn {
   padding: 5px 10px;
   border: 1px solid rgba(79,209,255,.25); background: transparent; color: var(--tx);

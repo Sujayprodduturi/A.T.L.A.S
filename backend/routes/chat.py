@@ -38,6 +38,7 @@ class ChatRequest(BaseModel):
     conversation: list[dict] = []       # Prior messages for context
     route: Optional[str] = None         # Override auto-routing
     article_url: Optional[str] = None   # Fetch + inject an article for grounded summary
+    visible_items: Optional[list[dict]] = None  # Frontend's visible card list for dismisser
 
 
 def _build_vault_context() -> str:
@@ -179,7 +180,7 @@ async def chat(req: ChatRequest):
     intent_name = (intent_info or {}).get("intent")
     if intent_name in ("mark_done", "task_done"):
         try:
-            match_result = await dismisser.match(req.message)
+            match_result = await dismisser.match(req.message, ui_items=req.visible_items)
             item = match_result.get("item")
             conf = match_result.get("confidence", 0)
             if item and conf >= 0.6:
@@ -264,6 +265,51 @@ async def chat(req: ChatRequest):
         "Connector status:",
         connector_status,
     ]
+
+    # Inject loaded email + event summaries so the LLM can answer "did I get
+    # an email from X?" without needing a live Gmail search.
+    try:
+        from services import gmail_client
+        loaded_emails = await gmail_client.list_unread(max_results=15)
+        if loaded_emails:
+            email_lines = []
+            for m in loaded_emails[:12]:
+                sender = (m.get("from") or "").replace("<", "(").replace(">", ")")[:60]
+                subj = (m.get("subject") or "(no subject)")[:80]
+                email_lines.append(f"- {subj} — from {sender}")
+            session_state.append("")
+            session_state.append(
+                "### LOADED EMAILS (Primary + LinkedIn, last 3 days)\n"
+                + "\n".join(email_lines)
+                + "\n\nWhen the user asks about a specific email, reference these. "
+                "If the email isn't listed here, say it's not in the last 3 days of "
+                "Primary/LinkedIn emails currently loaded."
+            )
+    except Exception:
+        pass
+
+    try:
+        from services.calendar_client import get_today_events
+        loaded_events = await get_today_events()
+        if loaded_events:
+            event_lines = []
+            for ev in loaded_events[:10]:
+                summary = (ev.get("summary") or "(no title)")[:60]
+                start_str = ev.get("start", "")
+                try:
+                    st = datetime.fromisoformat(start_str.replace("Z", "+00:00")).astimezone(ist)
+                    time_str = st.strftime("%H:%M")
+                except (ValueError, TypeError):
+                    time_str = "all-day"
+                event_lines.append(f"- {time_str} · {summary}")
+            session_state.append("")
+            session_state.append(
+                "### TODAY'S CALENDAR\n"
+                + "\n".join(event_lines)
+                + "\n\nReference these events when the user asks about their schedule."
+            )
+    except Exception:
+        pass
 
     if task_done_result:
         session_state.append("")

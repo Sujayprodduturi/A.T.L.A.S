@@ -128,7 +128,7 @@ async def _rank_with_haiku(headlines: list[dict], competitors: list[str]) -> lis
         "founder's startup context. Respond with ONLY a JSON array (no markdown fences): "
         '[{"n": <headline number>, "relevance": <0.0-1.0>, "why": "<one line>", '
         '"competitor": "<matched competitor name or null>"}] '
-        "Include ONLY items with relevance >= 0.5, at most 6, sorted by relevance desc."
+        "Include ONLY items with relevance >= 0.5, at most 10, sorted by relevance desc."
     )
     prompt = (
         f"## Founder context\n{context}\n\n"

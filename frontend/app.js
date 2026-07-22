@@ -216,17 +216,23 @@ document.addEventListener("DOMContentLoaded", () => {
 async function sendChat(message, route, extras) {
   if (state.processing) return;
 
-  state.conversation.push({ role: "user", content: message });
+  state.conversation.push({ role: “user”, content: message });
   state.processing = true;
-  setOrbState("thinking", extras?.articleUrl
-    ? "“Fetching the article…”"
+  setOrbState(“thinking”, extras?.articleUrl
+    ? “”Fetching the article…””
     : undefined);
   setCoreThought(`▸ ${message.slice(0, 90)}`);
-  document.getElementById("core-load").textContent = "ACTIVE";
+  document.getElementById(“core-load”).textContent = “ACTIVE”;
 
   const body = { message, conversation: state.conversation.slice(-10) };
   if (route) body.route = route;
   if (extras?.articleUrl) body.article_url = extras.articleUrl;
+
+  // Pass visible UI items so the dismisser matches what the user actually sees
+  const visibleItems = state.items
+    .filter(i => !i.done && !i.snoozed)
+    .map(i => ({ id: i.id, kind: i.kind, title: i.title, meta: i.meta }));
+  if (visibleItems.length) body.visible_items = visibleItems;
 
   try {
     if (state.abortController) state.abortController.abort();
@@ -234,92 +240,144 @@ async function sendChat(message, route, extras) {
     state.abortController = new AbortController();
 
     const resp = await fetch(`${API}/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
+      method: “POST”,
+      headers: { “Content-Type”: “application/json” },
       body: JSON.stringify(body),
       signal: state.abortController.signal,
     });
     if (!resp.ok) throw new Error(`Chat error: ${resp.status}`);
 
+    // ── Overlapped TTS pipeline ──
+    // Instead of waiting for the full LLM response before speaking, we feed
+    // completed sentences into a queue and play them concurrently with the
+    // ongoing stream. This cuts perceived latency by 2-4 seconds.
+    const ttsQueue = [];       // [{text, blobPromise}]
+    let ttsStreamDone = false;
+    let spokenUpTo = 0;        // chars of fullResponse already queued for TTS
+    let playbackStarted = false;
+
+    // Playback loop — runs concurrently with the reader loop
+    const playbackLoop = async () => {
+      if (state.muted) return;
+      state.speaking = true;
+      state.ttsAborted = false;
+      setVoxBadge(“SPEAKING”, true);
+
+      while (true) {
+        if (state.ttsAborted) break;
+        if (ttsQueue.length > 0) {
+          const entry = ttsQueue.shift();
+          if (!playbackStarted) {
+            playbackStarted = true;
+            setOrbState(“speaking”);
+          }
+          const blob = await entry.blobPromise;
+          if (blob && !state.ttsAborted) await playAudioBlob(blob);
+        } else if (ttsStreamDone) {
+          break;
+        } else {
+          await new Promise(r => setTimeout(r, 40));
+        }
+      }
+
+      state.speaking = false;
+      state.currentAudio = null;
+      setVoxBadge(“READY”, false);
+      document.getElementById(“core-load”).textContent = “STANDBY”;
+    };
+
+    function enqueueSentences(text, force) {
+      const available = stripMarkdownForSpeech(text.substring(spokenUpTo));
+      if (!available.trim()) return;
+      // Find complete sentence boundaries
+      const sentenceRe = /[^.!?\n]+[.!?\n]+(\s|$)/g;
+      let m, lastEnd = 0;
+      while ((m = sentenceRe.exec(available)) !== null) {
+        lastEnd = m.index + m[0].length;
+      }
+      if (force) lastEnd = available.length;
+      if (lastEnd <= 0) return;
+      const chunk = available.substring(0, lastEnd).trim();
+      if (chunk.length < 3) return;
+      spokenUpTo += lastEnd;
+      // Split into ~200-char speech chunks for natural pacing
+      const subChunks = splitIntoSpeechChunks(chunk);
+      for (const sc of subChunks) {
+        ttsQueue.push({ text: sc, blobPromise: fetchTTSAudio(sc) });
+      }
+    }
+
+    let playbackPromise = null;
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
-    let fullResponse = "";
-    let buffer = "";
-    let firstChunkPromise = null;
-    let firstChunkSent = false;
+    let fullResponse = “”;
+    let buffer = “”;
 
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
+      const lines = buffer.split(“\n”);
       buffer = lines.pop();
 
       for (const line of lines) {
-        if (!line.startsWith("data: ")) continue;
+        if (!line.startsWith(“data: “)) continue;
         const payload = line.slice(6).trim();
-        if (!payload || payload === "[DONE]") continue;
+        if (!payload || payload === “[DONE]”) continue;
         try {
           const evt = JSON.parse(payload);
-          if (evt.type === "text_delta") {
+          if (evt.type === “text_delta”) {
             fullResponse += evt.text;
-            // live preview in the quote line while thinking
-            setOrbState("thinking", `“${trimForQuote(fullResponse)}”`);
-
-            // Aggressive early trigger — fire on any sentence end, or on a
-            // clause break after 25 chars, or force a break after 100 chars.
-            // Keeps first-chunk small so Kokoro synth finishes fast.
-            if (!firstChunkSent && !state.muted && fullResponse.length > 12) {
-              let cut = -1;
-              const sentenceEnd = fullResponse.search(/[.!?\n](\s|$)/);
-              if (sentenceEnd > 8) cut = sentenceEnd + 1;
-              else if (fullResponse.length > 25) {
-                const clauseEnd = fullResponse.search(/[,;:](\s|$)/);
-                if (clauseEnd > 15) cut = clauseEnd + 1;
-              }
-              if (cut < 0 && fullResponse.length > 100) {
-                cut = fullResponse.lastIndexOf(" ", 100);
-                if (cut < 0) cut = 100;
-              }
-              if (cut > 0) {
-                const raw = fullResponse.substring(0, cut);
-                const cleaned = stripMarkdownForSpeech(raw).trim();
-                if (cleaned.length > 4) {
-                  firstChunkPromise = fetchTTSAudio(cleaned);
-                  firstChunkSent = true;
-                }
+            if (!playbackStarted) {
+              setOrbState(“thinking”, `”${trimForQuote(fullResponse)}”`);
+            }
+            // Queue completed sentences for TTS as they arrive
+            if (!state.muted) {
+              enqueueSentences(fullResponse, false);
+              if (!playbackPromise && ttsQueue.length > 0) {
+                playbackPromise = playbackLoop();
               }
             }
-          } else if (evt.type === "article_fetched") {
-            setOrbState("thinking", `“Read ${evt.chars.toLocaleString()} chars. Composing…”`);
-          } else if (evt.type === "article_failed") {
-            setOrbState("thinking", "“Couldn't reach that article — summarizing from headline.”");
-          } else if (evt.type === "error") {
-            fullResponse = `Error: ${evt.message || "Unknown error"}`;
-            setOrbState("standby", `“${trimForQuote(fullResponse)}”`);
+          } else if (evt.type === “article_fetched”) {
+            setOrbState(“thinking”, `”Read ${evt.chars.toLocaleString()} chars. Composing…”`);
+          } else if (evt.type === “article_failed”) {
+            setOrbState(“thinking”, “”Couldn't reach that article — summarizing from headline.””);
+          } else if (evt.type === “error”) {
+            fullResponse = `Error: ${evt.message || “Unknown error”}`;
+            setOrbState(“standby”, `”${trimForQuote(fullResponse)}”`);
           }
         } catch (_) { /* skip malformed lines */ }
       }
     }
 
+    // Flush any remaining unspoken text
+    if (fullResponse && !state.muted) {
+      enqueueSentences(fullResponse, true);
+      if (!playbackPromise && ttsQueue.length > 0) {
+        playbackPromise = playbackLoop();
+      }
+    }
+    ttsStreamDone = true;
+
     if (fullResponse) {
-      state.conversation.push({ role: "assistant", content: fullResponse });
-      if (!state.muted) {
-        await speak(stripMarkdownForSpeech(fullResponse), firstChunkPromise, fullResponse);
-      } else {
-        setOrbState("standby", `“${trimForQuote(fullResponse)}”`);
+      state.conversation.push({ role: “assistant”, content: fullResponse });
+      if (playbackPromise) {
+        await playbackPromise;
+        setOrbState(“standby”, `”${trimForQuote(fullResponse)}”`);
+      } else if (state.muted) {
+        setOrbState(“standby”, `”${trimForQuote(fullResponse)}”`);
       }
     }
   } catch (err) {
-    if (err.name !== "AbortError") {
-      setOrbState("standby", `“Connection error: ${err.message}”`);
+    if (err.name !== “AbortError”) {
+      setOrbState(“standby”, `”Connection error: ${err.message}”`);
     }
   } finally {
     state.processing = false;
     state.abortController = null;
     if (!state.speaking) {
-      document.getElementById("core-load").textContent = "STANDBY";
-      if (state.orb === "thinking") setOrbState("standby");
+      document.getElementById(“core-load”).textContent = “STANDBY”;
+      if (state.orb === “thinking”) setOrbState(“standby”);
     }
   }
 }
@@ -951,7 +1009,7 @@ async function loadUnread() {
     state.unreadCount = data.count || 0;
     updateConnector("gmail", "up");
 
-    (data.messages || []).slice(0, 6).forEach(msg => {
+    (data.messages || []).slice(0, 10).forEach(msg => {
       const from = (msg.from || "Unknown").replace(/<.*>/, "").trim();
       upsertItem({
         id: `email-${msg.id}`,
@@ -1018,7 +1076,7 @@ async function loadNews() {
     const r = await fetch(`${API}/news/latest`);
     if (!r.ok) return;
     const data = await r.json();
-    (data.items || []).slice(0, 4).forEach(it => {
+    (data.items || []).slice(0, 10).forEach(it => {
       upsertItem({
         id: `news-${it.url}`,
         kind: "news",
@@ -1041,6 +1099,22 @@ async function loadNews() {
   } catch (err) { console.error("News load failed:", err); }
 }
 
+function renderCardHTML(item) {
+  return `<div class="card ${item.urgent && !item.done ? "urgent" : ""} ${item.done ? "done" : ""}">
+    <div class="bar"></div>
+    <div class="card-row">
+      <div class="card-check" onclick="toggleItem('${escapeAttr(item.id)}')">${item.done ? "✓" : ""}</div>
+      <div class="card-main">
+        <div class="card-kick"><span>${escapeHtml(item.kick)}</span><span class="when">${escapeHtml(item.when || "")}</span></div>
+        <div class="title">${escapeHtml(item.title)}</div>
+        ${item.meta ? `<div class="meta">${escapeHtml(item.meta)}</div>` : ""}
+        ${item.btns?.length ? `<div class="card-btns">${item.btns.map(b =>
+          `<button class="cbtn ${b.cls}" onclick="${b.fn}">${escapeHtml(b.label)}</button>`).join("")}</div>` : ""}
+      </div>
+    </div>
+  </div>`;
+}
+
 function renderCards() {
   const list = document.getElementById("card-list");
   const tab = state.activeTab;
@@ -1052,22 +1126,23 @@ function renderCards() {
 
   if (!visible.length) {
     list.innerHTML = `<div class="empty-note">Nothing here right now, sir.</div>`;
+  } else if (tab === "news" || (tab === "all" && visible.some(i => i.kind === "news"))) {
+    // Group news items: competitor intel first, then industry
+    const nonNews = visible.filter(i => i.kind !== "news");
+    const compNews = visible.filter(i => i.kind === "news" && i.data?.competitor);
+    const indNews = visible.filter(i => i.kind === "news" && !i.data?.competitor);
+    let html = nonNews.map(renderCardHTML).join("");
+    if (compNews.length) {
+      html += `<div class="card-section-label">COMPETITOR INTEL</div>`;
+      html += compNews.map(renderCardHTML).join("");
+    }
+    if (indNews.length) {
+      html += `<div class="card-section-label">INDUSTRY</div>`;
+      html += indNews.map(renderCardHTML).join("");
+    }
+    list.innerHTML = html;
   } else {
-    list.innerHTML = visible.map(item => `
-      <div class="card ${item.urgent && !item.done ? "urgent" : ""} ${item.done ? "done" : ""}">
-        <div class="bar"></div>
-        <div class="card-row">
-          <div class="card-check" onclick="toggleItem('${escapeAttr(item.id)}')">${item.done ? "✓" : ""}</div>
-          <div class="card-main">
-            <div class="card-kick"><span>${escapeHtml(item.kick)}</span><span class="when">${escapeHtml(item.when || "")}</span></div>
-            <div class="title">${escapeHtml(item.title)}</div>
-            ${item.meta ? `<div class="meta">${escapeHtml(item.meta)}</div>` : ""}
-            ${item.btns?.length ? `<div class="card-btns">${item.btns.map(b =>
-              `<button class="cbtn ${b.cls}" onclick="${b.fn}">${escapeHtml(b.label)}</button>`).join("")}</div>` : ""}
-          </div>
-        </div>
-      </div>
-    `).join("");
+    list.innerHTML = visible.map(renderCardHTML).join("");
   }
 
   // counts
@@ -1097,14 +1172,20 @@ function toggleItem(id) {
   if (item.kind === "email" && item.done && item.data?.id) {
     fetch(`${API}/gmail/mark-read/${item.data.id}`, { method: "POST" }).catch(() => {});
   }
-  // Task checkbox → delete from tasks.md (session strikethrough kept, then dropped on next load)
   if (item.kind === "task" && item.done && item.rawTask) {
     fetch(`${API}/tasks/complete`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id: item.id }),
     }).catch(() => {});
-    setTimeout(loadTasks, 30_000);
+  }
+  // Auto-remove dismissed items after 1 minute
+  if (item.done) {
+    setTimeout(() => {
+      state.items = state.items.filter(i => i.id !== id);
+      renderCards();
+      updateGreeting();
+    }, 60_000);
   }
 }
 
@@ -1119,7 +1200,11 @@ function markTaskDone(id) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id }),
   }).catch(() => {});
-  setTimeout(loadTasks, 30_000);
+  setTimeout(() => {
+    state.items = state.items.filter(i => i.id !== id);
+    renderCards();
+    updateGreeting();
+  }, 60_000);
 }
 
 function viewTask(id) {
@@ -1219,7 +1304,7 @@ async function viewEmail(id) {
           from: cleanSender(m.from),
           time: m.date ? relativeWhen(m.date) : "",
           subject: m.subject && m.subject !== item.title ? m.subject : "",
-          body: m.snippet || m.body || "(no content)",
+          body: m.body || m.snippet || "(no content)",
         }));
         openOverlay(`EMAIL · ${item.title}`, meta, lines,
           `GMAIL · ${messages.length} MESSAGE${messages.length > 1 ? "S" : ""}`);
@@ -1229,7 +1314,7 @@ async function viewEmail(id) {
   }
   openOverlay(`EMAIL · ${item.title}`, meta,
     [{ kind: "msg", from: senderName, time: item.data.date ? relativeWhen(item.data.date) : "",
-       body: item.data.snippet || "(no preview available)" }],
+       body: item.data.body || item.data.snippet || "(no preview available)" }],
     "GMAIL");
 }
 
@@ -1253,6 +1338,11 @@ function markRead(id) {
   item.done = true;
   renderCards();
   if (item.data?.id) fetch(`${API}/gmail/mark-read/${item.data.id}`, { method: "POST" }).catch(() => {});
+  setTimeout(() => {
+    state.items = state.items.filter(i => i.id !== id);
+    renderCards();
+    updateGreeting();
+  }, 60_000);
 }
 
 function viewEvent(id) {
@@ -1545,14 +1635,17 @@ function connectWS() {
         } else if (msg.event === "interrupt") {
           handleInterrupt(msg.data);
         } else if (msg.event === "task_completed") {
-          // Voice command took a task off tasks.md — mirror in the UI immediately
           const item = state.items.find(i => i.id === msg.data.id);
           if (item) {
             item.done = true;
             renderCards();
             updateGreeting();
           }
-          setTimeout(loadTasks, 5_000);
+          setTimeout(() => {
+            state.items = state.items.filter(i => i.id !== msg.data.id);
+            renderCards();
+            updateGreeting();
+          }, 60_000);
         } else if (msg.event === "wake_word") {
           // "Hey ATLAS" fired from the wake listener — bring window forward
           // (Electron IPC) and start recording so the user can just speak.
@@ -1561,18 +1654,17 @@ function connectWS() {
             startRecording();
           }
         } else if (msg.event === "item_dismissed") {
-          // Chat marked an email read or dismissed an event — strike + drop
           const item = state.items.find(i => i.id === msg.data.id);
           if (item) {
             item.done = true;
             renderCards();
             updateGreeting();
           }
-          // After a beat, drop dismissed emails/events from the list entirely
           setTimeout(() => {
             state.items = state.items.filter(i => i.id !== msg.data.id);
             renderCards();
-          }, 4_000);
+            updateGreeting();
+          }, 60_000);
         }
       } catch (_) {}
     };

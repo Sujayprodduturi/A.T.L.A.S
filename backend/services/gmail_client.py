@@ -36,11 +36,11 @@ def _get_service():
 
 
 async def list_unread(max_results: int = 20) -> list[dict]:
-    """Fetch unread messages from inbox."""
+    """Fetch unread messages from Primary inbox + LinkedIn Social, last 3 days."""
     service = _get_service()
     results = service.users().messages().list(
         userId="me",
-        q="is:unread is:inbox",
+        q="is:unread newer_than:3d (category:primary OR (category:social from:linkedin.com))",
         maxResults=max_results,
     ).execute()
 
