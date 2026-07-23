@@ -130,47 +130,68 @@ def _build_connector_status() -> str:
 async def chat(req: ChatRequest):
     """Stream a chat response via SSE."""
 
+    # Step 0: Deterministic keyword overrides — UI commands that must not
+    # depend on probabilistic LLM classification.
+    _msg_lower = req.message.lower().strip()
+    _sleep_patterns = [
+        "done for the day", "done for today", "day off", "sleep time",
+        "signing off", "sign off", "i'm out", "shutting down",
+        "going offline", "call it a day", "good night", "goodnight",
+        "logging off", "winding down", "taking a break", "take a break",
+        "atlas done", "that's it for today", "clocking out", "clock out",
+        "off for the day", "off for today", "end of day", "eod",
+    ]
+    _forced_intent = None
+    for pat in _sleep_patterns:
+        if pat in _msg_lower:
+            _forced_intent = "sleep_mode"
+            break
+
     # Step 1: Classify intent (unless route is overridden)
     route = req.route
     intent_info = None
     if not route:
-        try:
-            intent_info = await llm.classify_intent(req.message)
-            intent = intent_info["intent"]
+        if _forced_intent:
+            intent_info = {"intent": _forced_intent, "confidence": 1.0,
+                           "model": "keyword", "tokens": 0}
+            intent = _forced_intent
+        else:
+            try:
+                intent_info = await llm.classify_intent(req.message)
+                intent = intent_info["intent"]
+            except Exception as e:
+                logger.error("Intent classification failed: %s", e)
+                route = "freeform"
+                intent_info = None
+                intent = "chat"
 
-            # Map intents to LLM routes. Lookups + summaries → Haiku (66% cheaper).
-            # Reasoning-heavy work + tone-matched drafts → Sonnet.
+        # Map intents to LLM routes. Lookups + summaries → Haiku (66% cheaper).
+        # Reasoning-heavy work + tone-matched drafts → Sonnet.
+        if not route:
             if intent in ("brief", "status", "chat"):
                 route = "freeform"
             elif intent == "email_send":
-                route = "draft_reply"        # tone-matched drafting → Sonnet
+                route = "draft_reply"
             elif intent == "email_check":
-                route = "email_lookup"       # inbox listing → Haiku
+                route = "email_lookup"
             elif intent == "calendar":
-                route = "calendar_lookup"    # schedule listing → Haiku
+                route = "calendar_lookup"
             elif intent == "news":
-                route = "news_summary"       # news questions → Haiku
+                route = "news_summary"
             elif intent == "vault_read":
-                route = "email_lookup"       # simple file lookup → Haiku
+                route = "email_lookup"
             elif intent in ("task_add", "task_done", "mark_done", "task_list"):
                 route = "quick_ack"
             elif intent == "scheduled_query":
-                route = "freeform"  # Reading + presenting a brief benefits from Sonnet
+                route = "freeform"
             elif intent in ("mute", "sync", "mode_switch", "sleep_mode"):
                 route = "quick_ack"
             else:
                 route = "freeform"
 
-            # News-summary via URL always uses Haiku regardless of intent —
-            # we're just summarizing extracted text
             if req.article_url:
                 route = "news_summary"
-        except Exception as e:
-            logger.error("Intent classification failed: %s", e)
-            route = "freeform"
-            intent_info = None
     elif req.article_url and req.route == "freeform":
-        # Legacy callers with explicit route + article — override to Haiku
         route = "news_summary"
 
     # Step 1b: Handle mark-done inline (was task_done). Unified across tasks,
