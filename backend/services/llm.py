@@ -216,7 +216,7 @@ Valid intents:
 - "mode_switch" — wants to switch mode (ops/focus/evening)
 - "mute" — wants to toggle voice on/off. ONLY use this for explicit mute/unmute requests like "mute", "unmute", "go quiet", "turn off voice", "stop talking". Do NOT use this for end-of-day / signing off — that is sleep_mode.
 - "sync" — wants to sync vault (no-op but acknowledge)
-- "status" — wants system status, budget, uptime
+- "status" — wants system status, budget, uptime"""
 
     result = await complete(
         messages=[{"role": "user", "content": user_message}],
