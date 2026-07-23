@@ -215,7 +215,8 @@ Valid intents:
 - "mode_switch" — wants to switch mode (ops/focus/evening)
 - "mute" — wants to mute/unmute voice
 - "sync" — wants to sync vault (no-op but acknowledge)
-- "status" — wants system status, budget, uptime"""
+- "status" — wants system status, budget, uptime
+- "sleep_mode" — wants to take a break, day off, stop working, go to sleep, wind down. Phrases like "day off", "done for today", "sleep time", "taking a break", "signing off", "I'm out", "shutting down for the day", "going offline"
 
     result = await complete(
         messages=[{"role": "user", "content": user_message}],

@@ -156,7 +156,7 @@ async def chat(req: ChatRequest):
                 route = "quick_ack"
             elif intent == "scheduled_query":
                 route = "freeform"  # Reading + presenting a brief benefits from Sonnet
-            elif intent in ("mute", "sync", "mode_switch"):
+            elif intent in ("mute", "sync", "mode_switch", "sleep_mode"):
                 route = "quick_ack"
             else:
                 route = "freeform"
@@ -263,6 +263,12 @@ async def chat(req: ChatRequest):
         except Exception as e:
             logger.warning("task_add handling failed: %s", e)
             task_add_result = {"status": "error", "reason": str(e)}
+
+    # Step 1c½: Handle sleep_mode — broadcast to frontend so UI dims.
+    sleep_mode_active = False
+    if intent_name == "sleep_mode":
+        sleep_mode_active = True
+        await ws_manager.broadcast({"event": "sleep_mode", "data": {"active": True}})
 
     # Step 1d: Handle scheduled task queries — check today's saved output first,
     # trigger locally if we know how, otherwise say honestly it hasn't run yet.
@@ -414,6 +420,18 @@ async def chat(req: ChatRequest):
                 f"Write failed: {task_add_result.get('reason', 'unknown')}. "
                 f"Tell the user and suggest the + button as a fallback."
             )
+
+    if sleep_mode_active:
+        session_state.append("")
+        session_state.append(
+            "### SLEEP MODE ACTIVATED\n"
+            "Sujay is signing off for the day. The HUD is dimming to sleep mode.\n"
+            "Give a warm, brief farewell — one or two sentences max. Be supportive "
+            "and genuine. Something like 'Rest well, sir — I'll keep watch.' or "
+            "'Enjoy the downtime, Sujay. ATLAS will be here when you're back.' "
+            "Match the tone to a loyal chief of staff sending his boss off. "
+            "Don't list tasks or agenda items — just a clean goodbye."
+        )
 
     if scheduled_result:
         session_state.append("")

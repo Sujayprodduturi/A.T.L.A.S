@@ -26,7 +26,8 @@ const state = {
   conversation: [],
   muted: false,
   mode: "ops",                    // ops | focus | evening
-  orb: "standby",                 // standby | listening | thinking | speaking
+  orb: "standby",                 // standby | listening | thinking | speaking | sleeping
+  sleeping: false,
   recording: false,
   speaking: false,
   processing: false,
@@ -162,11 +163,14 @@ function updateGreeting() {
 // ORB STATE MACHINE
 // ═══════════════════════════════════════════════════════════
 
+const COLORS_DIM = { cy: "#1a4a5a", am: "#5a3a10", gr: "#1a4a2a" };
+
 const ORB_STATES = {
   standby:   { color: COLORS.cy, tag: "STANDBY",   quote: `"Standing by for your command, sir."`, wave: false },
   listening: { color: COLORS.gr, tag: "LISTENING", quote: `"Go ahead, Sujay — I'm listening."`,   wave: true },
   thinking:  { color: COLORS.am, tag: "THINKING",  quote: `"One moment — cross-referencing the vault…"`, wave: false },
   speaking:  { color: COLORS.am, tag: "SPEAKING",  quote: "",                                      wave: true },
+  sleeping:  { color: COLORS.cy, tag: "SLEEPING",  quote: `"Rest well, sir. I'll keep watch."`,   wave: false },
 };
 
 function setOrbState(name, quoteOverride) {
@@ -200,9 +204,23 @@ function setOrbState(name, quoteOverride) {
   stopBtn.style.display = (name === "thinking" || name === "speaking") ? "inline-block" : "none";
 }
 
+function enterSleepMode() {
+  state.sleeping = true;
+  document.getElementById("hud").classList.add("sleep-mode");
+  setOrbState("sleeping");
+}
+
+function exitSleepMode() {
+  if (!state.sleeping) return;
+  state.sleeping = false;
+  document.getElementById("hud").classList.remove("sleep-mode");
+  setOrbState("standby");
+}
+
 // Orb click drives the real pipeline
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("orb").addEventListener("click", () => {
+    if (state.sleeping) { exitSleepMode(); return; }
     if (state.processing || state.speaking) { stopSpeaking(); return; }
     if (state.recording) stopRecording();
     else startRecording();
@@ -215,6 +233,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
 async function sendChat(message, route, extras) {
   if (state.processing) return;
+  if (state.sleeping) exitSleepMode();
 
   state.conversation.push({ role: "user", content: message });
   state.processing = true;
@@ -1667,6 +1686,9 @@ function connectWS() {
           }, 60_000);
         } else if (msg.event === "task_added") {
           loadTasks();
+        } else if (msg.event === "sleep_mode") {
+          if (msg.data?.active) enterSleepMode();
+          else exitSleepMode();
         }
       } catch (_) {}
     };

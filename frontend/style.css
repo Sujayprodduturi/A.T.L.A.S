@@ -758,3 +758,53 @@ a:hover { color: var(--cy-soft); }
 .bb-system .ok-row i.down { background: #ff5c5c; box-shadow: 0 0 8px #ff5c5c; }
 .bb-system .ok-row span { font: 500 16px var(--sans); color: var(--tx-hi); }
 .bb-system .sub { font: 400 9px var(--mono); color: rgba(207,230,245,.4); letter-spacing: .1em; }
+
+/* ═══ SLEEP MODE ═══ */
+#hud.sleep-mode .topbar,
+#hud.sleep-mode .body-grid > .col:first-child,
+#hud.sleep-mode .right-col,
+#hud.sleep-mode .botbar,
+#hud.sleep-mode .timeline-panel,
+#hud.sleep-mode .hero-head,
+#hud.sleep-mode .input-row,
+#hud.sleep-mode .chips-row,
+#hud.sleep-mode .orb-hint,
+#hud.sleep-mode .waveform,
+#hud.sleep-mode .frame-c,
+#hud.sleep-mode .grid-bg {
+  opacity: 0.08;
+  pointer-events: none;
+  transition: opacity 1.2s ease;
+}
+
+#hud.sleep-mode .orb-wrap {
+  transition: filter 1.2s ease;
+}
+#hud.sleep-mode .orb-wrap svg {
+  filter: drop-shadow(0 0 60px rgba(79,209,255,.6));
+}
+
+#hud.sleep-mode .orb-status {
+  transition: opacity 1.2s ease;
+  opacity: 1;
+}
+
+#hud.sleep-mode .orb-quote {
+  color: rgba(79,209,255,.6);
+  text-shadow: 0 0 18px rgba(79,209,255,.3);
+}
+
+#hud:not(.sleep-mode) .topbar,
+#hud:not(.sleep-mode) .body-grid > .col:first-child,
+#hud:not(.sleep-mode) .right-col,
+#hud:not(.sleep-mode) .botbar,
+#hud:not(.sleep-mode) .timeline-panel,
+#hud:not(.sleep-mode) .hero-head,
+#hud:not(.sleep-mode) .input-row,
+#hud:not(.sleep-mode) .chips-row,
+#hud:not(.sleep-mode) .orb-hint,
+#hud:not(.sleep-mode) .waveform,
+#hud:not(.sleep-mode) .frame-c,
+#hud:not(.sleep-mode) .grid-bg {
+  transition: opacity 0.6s ease;
+}
