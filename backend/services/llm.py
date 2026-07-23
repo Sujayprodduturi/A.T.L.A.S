@@ -212,11 +212,11 @@ Valid intents:
 - "news" — wants news or competitor intel
 - "agents_run" — wants to trigger a managed agent
 - "vault_read" — wants to read a vault file
+- "sleep_mode" — user is done for the day, signing off, taking a day off, or winding down. This is NOT mute — it is an end-of-session farewell. Match this for: "done for the day", "done for today", "day off", "sleep time", "signing off", "I'm out", "shutting down", "going offline", "taking a break", "ATLAS done for the day", "call it a day", "good night", "logging off", "winding down". If the message implies the user is LEAVING or STOPPING WORK, use sleep_mode — not mute.
 - "mode_switch" — wants to switch mode (ops/focus/evening)
-- "mute" — wants to mute/unmute voice
+- "mute" — wants to toggle voice on/off. ONLY use this for explicit mute/unmute requests like "mute", "unmute", "go quiet", "turn off voice", "stop talking". Do NOT use this for end-of-day / signing off — that is sleep_mode.
 - "sync" — wants to sync vault (no-op but acknowledge)
 - "status" — wants system status, budget, uptime
-- "sleep_mode" — wants to take a break, day off, stop working, go to sleep, wind down. Phrases like "day off", "done for today", "sleep time", "taking a break", "signing off", "I'm out", "shutting down for the day", "going offline"
 
     result = await complete(
         messages=[{"role": "user", "content": user_message}],
