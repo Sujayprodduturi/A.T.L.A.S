@@ -285,11 +285,10 @@ async def chat(req: ChatRequest):
             logger.warning("task_add handling failed: %s", e)
             task_add_result = {"status": "error", "reason": str(e)}
 
-    # Step 1c½: Handle sleep_mode — broadcast to frontend so UI dims.
+    # Step 1c½: Handle sleep_mode — flag for SSE event after response completes.
     sleep_mode_active = False
     if intent_name == "sleep_mode":
         sleep_mode_active = True
-        await ws_manager.broadcast({"event": "sleep_mode", "data": {"active": True}})
 
     # Step 1d: Handle scheduled task queries — check today's saved output first,
     # trigger locally if we know how, otherwise say honestly it hasn't run yet.
@@ -446,11 +445,10 @@ async def chat(req: ChatRequest):
         session_state.append("")
         session_state.append(
             "### SLEEP MODE ACTIVATED\n"
-            "Sujay is signing off for the day. The HUD is dimming to sleep mode.\n"
+            "Sujay is signing off for the day.\n"
             "Give a warm, brief farewell — one or two sentences max. Be supportive "
-            "and genuine. Something like 'Rest well, sir — I'll keep watch.' or "
-            "'Enjoy the downtime, Sujay. ATLAS will be here when you're back.' "
-            "Match the tone to a loyal chief of staff sending his boss off. "
+            "and genuine. Match the tone to a loyal chief of staff sending his boss off. "
+            "Don't mention the screen, the UI, dimming, or anything visual. "
             "Don't list tasks or agenda items — just a clean goodbye."
         )
 

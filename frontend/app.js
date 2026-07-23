@@ -1694,9 +1694,6 @@ function connectWS() {
           }, 60_000);
         } else if (msg.event === "task_added") {
           loadTasks();
-        } else if (msg.event === "sleep_mode") {
-          if (msg.data?.active) enterSleepMode();
-          else exitSleepMode();
         }
       } catch (_) {}
     };
