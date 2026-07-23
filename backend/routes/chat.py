@@ -561,6 +561,9 @@ async def chat(req: ChatRequest):
             ):
                 yield f"data: {json.dumps(chunk)}\n\n"
 
+            if sleep_mode_active:
+                yield f"data: {json.dumps({'type': 'sleep_mode'})}\n\n"
+
             registry.update(
                 "core", state="online", detail="STANDBY",
                 stats=[["MODEL", "Sonnet 5 + Haiku 4.5"],

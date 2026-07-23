@@ -361,6 +361,8 @@ async function sendChat(message, route, extras) {
             setOrbState("thinking", `"Read ${evt.chars.toLocaleString()} chars. Composing…"`);
           } else if (evt.type === "article_failed") {
             setOrbState("thinking", `"Couldn't reach that article — summarizing from headline."`);
+          } else if (evt.type === "sleep_mode") {
+            state.sleeping = true;
           } else if (evt.type === "error") {
             fullResponse = `Error: ${evt.message || "Unknown error"}`;
             setOrbState("standby", `"${trimForQuote(fullResponse)}"`);
@@ -382,9 +384,17 @@ async function sendChat(message, route, extras) {
       state.conversation.push({ role: "assistant", content: fullResponse });
       if (playbackPromise) {
         await playbackPromise;
-        setOrbState("standby", `"${trimForQuote(fullResponse)}"`);
+        if (state.sleeping) {
+          enterSleepMode();
+        } else {
+          setOrbState("standby", `"${trimForQuote(fullResponse)}"`);
+        }
       } else if (state.muted) {
-        setOrbState("standby", `"${trimForQuote(fullResponse)}"`);
+        if (state.sleeping) {
+          enterSleepMode();
+        } else {
+          setOrbState("standby", `"${trimForQuote(fullResponse)}"`);
+        }
       }
     }
   } catch (err) {
@@ -396,7 +406,11 @@ async function sendChat(message, route, extras) {
     state.abortController = null;
     if (!state.speaking) {
       document.getElementById("core-load").textContent = "STANDBY";
-      if (state.orb === "thinking") setOrbState("standby");
+      if (state.sleeping) {
+        enterSleepMode();
+      } else if (state.orb === "thinking") {
+        setOrbState("standby");
+      }
     }
   }
 }
