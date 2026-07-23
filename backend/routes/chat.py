@@ -6,6 +6,7 @@ Injects vault context into system prompt for grounded replies.
 
 import json
 import logging
+import re
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
@@ -221,7 +222,49 @@ async def chat(req: ChatRequest):
             logger.warning("mark_done handling failed: %s", e)
             task_done_result = {"status": "error", "reason": str(e)}
 
-    # Step 1c: Handle scheduled task queries — check today's saved output first,
+    # Step 1c: Handle task_add — extract title/desc/priority via Haiku,
+    # write to tasks.md, and broadcast so the UI card appears immediately.
+    task_add_result: Optional[dict] = None
+    if intent_name == "task_add":
+        try:
+            extract_result = await llm.complete(
+                messages=[{"role": "user", "content": req.message}],
+                system=(
+                    "You are ATLAS's task parser. Extract the task the user wants to add. "
+                    "Respond with ONLY a JSON object (no markdown fences): "
+                    '{"title": "<short task name, max 60 chars>", '
+                    '"description": "<one-line context, max 120 chars, or empty string>", '
+                    '"priority": "<HIGH|MEDIUM|LOW>"}\n'
+                    "Default to MEDIUM unless the user says urgent/important (HIGH) or "
+                    "nice-to-have/someday (LOW)."
+                ),
+                route="intent_classifier",
+                max_tokens=128,
+                temperature=0.0,
+            )
+            text = extract_result["text"].strip()
+            fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+            if fence:
+                text = fence.group(1)
+            parsed = json.loads(text)
+            title = parsed.get("title", "").strip()
+            if title:
+                added = tasks_file.add_task(
+                    title,
+                    parsed.get("description", "").strip(),
+                    parsed.get("priority", "MEDIUM"),
+                )
+                task_add_result = {"status": "added", "task": added}
+                await ws_manager.broadcast({
+                    "event": "task_added", "data": added,
+                })
+            else:
+                task_add_result = {"status": "no_title"}
+        except Exception as e:
+            logger.warning("task_add handling failed: %s", e)
+            task_add_result = {"status": "error", "reason": str(e)}
+
+    # Step 1d: Handle scheduled task queries — check today's saved output first,
     # trigger locally if we know how, otherwise say honestly it hasn't run yet.
     scheduled_result: Optional[dict] = None
     if intent_name == "scheduled_query":
@@ -346,6 +389,30 @@ async def chat(req: ChatRequest):
                 f"### MARK-DONE ERROR\n"
                 f"Something went wrong: {task_done_result.get('reason', 'unknown error')}. "
                 f"Tell the user and suggest they mark it manually or retry."
+            )
+
+    if task_add_result:
+        session_state.append("")
+        if task_add_result["status"] == "added":
+            t = task_add_result["task"]
+            session_state.append(
+                f"### JUST ADDED TASK\n"
+                f"Successfully added to tasks.md under {t['priority']}:\n"
+                f"- **{t['title']}**"
+                + (f" — {t['description']}" if t.get("description") else "")
+                + f"\nConfirm briefly — one sentence. Don't repeat the full title back verbatim."
+            )
+        elif task_add_result["status"] == "no_title":
+            session_state.append(
+                "### TASK ADD FAILED\n"
+                "Could not extract a task title from the message. "
+                "Ask the user to clarify what task they want to add."
+            )
+        elif task_add_result["status"] == "error":
+            session_state.append(
+                f"### TASK ADD ERROR\n"
+                f"Write failed: {task_add_result.get('reason', 'unknown')}. "
+                f"Tell the user and suggest the + button as a fallback."
             )
 
     if scheduled_result:

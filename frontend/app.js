@@ -1665,6 +1665,8 @@ function connectWS() {
             renderCards();
             updateGreeting();
           }, 60_000);
+        } else if (msg.event === "task_added") {
+          loadTasks();
         }
       } catch (_) {}
     };
