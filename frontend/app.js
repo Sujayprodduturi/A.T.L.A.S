@@ -345,7 +345,9 @@ async function sendChat(message, route, extras) {
         if (!payload || payload === "[DONE]") continue;
         try {
           const evt = JSON.parse(payload);
-          if (evt.type === "text_delta") {
+          if (evt.type === "intent" && evt.intent === "sleep_mode") {
+            state.sleeping = true;
+          } else if (evt.type === "text_delta") {
             fullResponse += evt.text;
             if (!playbackStarted) {
               setOrbState("thinking", `"${trimForQuote(fullResponse)}"`);
@@ -382,19 +384,11 @@ async function sendChat(message, route, extras) {
 
     if (fullResponse) {
       state.conversation.push({ role: "assistant", content: fullResponse });
-      if (playbackPromise) {
-        await playbackPromise;
-        if (state.sleeping) {
-          enterSleepMode();
-        } else {
-          setOrbState("standby", `"${trimForQuote(fullResponse)}"`);
-        }
-      } else if (state.muted) {
-        if (state.sleeping) {
-          enterSleepMode();
-        } else {
-          setOrbState("standby", `"${trimForQuote(fullResponse)}"`);
-        }
+      if (playbackPromise) await playbackPromise;
+      if (state.sleeping) {
+        enterSleepMode();
+      } else {
+        setOrbState("standby", `"${trimForQuote(fullResponse)}"`);
       }
     }
   } catch (err) {
