@@ -1,7 +1,23 @@
-# Environment & secrets
+# ─── Environment & secrets ───
 .env
+.env.*
+!.env.example
+*.env
+*.env.local
+
+# OAuth tokens & API credentials — never commit these
 .credentials/
 google_credentials/
+credentials.json
+*credentials*.json
+client_secret*.json
+token.json
+*token*.json
+*.pem
+*.key
+*.p12
+secrets/
+service-account*.json
 
 # Python
 __pycache__/
@@ -19,7 +35,7 @@ models/*.bin
 backend/*.onnx
 backend/*.bin
 
-# Budget tracking
+# Budget tracking (contains personal usage data)
 .budget/
 
 # Logs
