@@ -26,8 +26,9 @@ const state = {
   conversation: [],
   muted: false,
   mode: "ops",                    // ops | focus | evening
-  orb: "standby",                 // standby | listening | thinking | speaking | sleeping
+  orb: "standby",                 // standby | listening | thinking | speaking | searching | sleeping
   sleeping: false,
+  searching: false,
   recording: false,
   speaking: false,
   processing: false,
@@ -169,6 +170,7 @@ const ORB_STATES = {
   standby:   { color: COLORS.cy, tag: "STANDBY",   quote: `"Standing by for your command, sir."`, wave: false },
   listening: { color: COLORS.gr, tag: "LISTENING", quote: `"Go ahead, Sujay — I'm listening."`,   wave: true },
   thinking:  { color: COLORS.am, tag: "THINKING",  quote: `"One moment — cross-referencing the vault…"`, wave: false },
+  searching: { color: COLORS.cy, tag: "SEARCHING", quote: `"Searching the web…"`, wave: false },
   speaking:  { color: COLORS.am, tag: "SPEAKING",  quote: "",                                      wave: true },
   sleeping:  { color: COLORS.cy, tag: "SLEEPING",  quote: `"Rest well, sir. I'll keep watch."`,   wave: false },
 };
@@ -217,6 +219,43 @@ function exitSleepMode() {
   setOrbState("standby");
 }
 
+// ── WEB SEARCH SOURCES ──
+function hostOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ""); }
+  catch { return url; }
+}
+
+function openSource(url) {
+  if (window.atlas?.openExternal) window.atlas.openExternal(url);
+  else window.open(url, "_blank", "noopener");
+}
+
+function renderSources(sources) {
+  const wrap = document.getElementById("orb-sources");
+  const list = document.getElementById("src-list");
+  if (!wrap || !list) return;
+  if (!sources.length) { clearSources(); return; }
+  list.innerHTML = "";
+  sources.slice(0, 6).forEach((s, i) => {
+    const el = document.createElement("button");
+    el.className = "src-item";
+    el.type = "button";
+    el.innerHTML = `<span class="src-n">${i + 1}</span>` +
+      `<span class="src-title">${escapeHtml(s.title || s.url)}</span>` +
+      `<span class="src-host">${escapeHtml(hostOf(s.url))}</span>`;
+    el.addEventListener("click", () => openSource(s.url));
+    list.appendChild(el);
+  });
+  wrap.hidden = false;
+}
+
+function clearSources() {
+  const wrap = document.getElementById("orb-sources");
+  const list = document.getElementById("src-list");
+  if (list) list.innerHTML = "";
+  if (wrap) wrap.hidden = true;
+}
+
 // Orb click drives the real pipeline
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("orb").addEventListener("click", () => {
@@ -237,6 +276,8 @@ async function sendChat(message, route, extras) {
 
   state.conversation.push({ role: "user", content: message });
   state.processing = true;
+  clearSources();
+  state.searching = false;
   setOrbState("thinking", extras?.articleUrl
     ? `"Fetching the article…"`
     : undefined);
@@ -359,6 +400,15 @@ async function sendChat(message, route, extras) {
                 playbackPromise = playbackLoop();
               }
             }
+          } else if (evt.type === "web_search") {
+            // Claude kicked off a live web search — show it (only before speech starts)
+            state.searching = true;
+            if (!playbackStarted) {
+              const q = (evt.query || "").trim();
+              setOrbState("searching", q ? `"Searching the web — ${q}…"` : undefined);
+            }
+          } else if (evt.type === "sources") {
+            renderSources(evt.sources || []);
           } else if (evt.type === "article_fetched") {
             setOrbState("thinking", `"Read ${evt.chars.toLocaleString()} chars. Composing…"`);
           } else if (evt.type === "article_failed") {

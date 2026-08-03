@@ -15,4 +15,6 @@ contextBridge.exposeInMainWorld("atlas", {
   onStop: (callback) => ipcRenderer.on("atlas:stop", callback),
   // Bring the ATLAS window to the foreground (used when wake word fires)
   requestFocus: () => ipcRenderer.send("atlas:focus-request"),
+  // Open a web-search source in the user's default browser (not in-app)
+  openExternal: (url) => ipcRenderer.send("atlas:open-external", url),
 });

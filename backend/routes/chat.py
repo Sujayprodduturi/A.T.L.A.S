@@ -554,6 +554,18 @@ async def chat(req: ChatRequest):
     messages = list(req.conversation)
     messages.append({"role": "user", "content": req.message})
 
+    # Step 3½: Enable the web-search server tool on answer-generating routes so
+    # ATLAS can pull live, real-world context. The model decides when to search;
+    # WEB_SEARCH_MAX_USES caps searches (and cost) per query. Keeping the tool
+    # list byte-identical across freeform requests preserves the vault cache.
+    web_tools = None
+    if config.WEB_SEARCH_ENABLED and route in ("freeform", "news_summary"):
+        web_tools = [{
+            "type": "web_search_20250305",
+            "name": "web_search",
+            "max_uses": config.WEB_SEARCH_MAX_USES,
+        }]
+
     # Step 4: Stream response
     from services.agent_registry import registry
 
@@ -577,6 +589,7 @@ async def chat(req: ChatRequest):
                 messages=messages,
                 system=system_prompt,
                 route=route,
+                tools=web_tools,
             ):
                 yield f"data: {json.dumps(chunk)}\n\n"
 

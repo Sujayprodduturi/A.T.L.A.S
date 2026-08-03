@@ -7,7 +7,7 @@
  * 4. On close → kills Python process
  */
 
-const { app, BrowserWindow, globalShortcut, ipcMain } = require("electron");
+const { app, BrowserWindow, globalShortcut, ipcMain, shell } = require("electron");
 const { spawn } = require("child_process");
 const path = require("path");
 const http = require("http");
@@ -192,6 +192,14 @@ app.whenReady().then(async () => {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
     mainWindow.moveTop();
+  });
+
+  // Open web-search source links in the user's default browser. Only http(s)
+  // URLs are allowed — never file:, javascript:, or other schemes.
+  ipcMain.on("atlas:open-external", (_e, url) => {
+    if (typeof url === "string" && /^https?:\/\//i.test(url)) {
+      shell.openExternal(url);
+    }
   });
 
   app.on("activate", () => {

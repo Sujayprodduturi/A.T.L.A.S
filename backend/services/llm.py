@@ -116,53 +116,109 @@ async def complete(
     }
 
 
+def _extract_sources(content) -> list[dict]:
+    """Pull {title, url} entries out of web_search_tool_result blocks."""
+    sources: list[dict] = []
+    seen: set[str] = set()
+    for block in content or []:
+        if getattr(block, "type", None) != "web_search_tool_result":
+            continue
+        results = getattr(block, "content", None) or []
+        # An error result is a single object, not a list of pages.
+        if isinstance(results, dict) or getattr(results, "type", "") == "web_search_tool_result_error":
+            continue
+        for r in results:
+            url = getattr(r, "url", None)
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            sources.append({"title": getattr(r, "title", None) or url, "url": url})
+    return sources
+
+
 async def stream(
     messages: list[dict],
     system=None,   # str | list[dict] — list form enables prompt caching
     route: str = "freeform",
     max_tokens: int = 4096,
     temperature: Optional[float] = None,
+    tools: Optional[list[dict]] = None,   # e.g. Anthropic web_search server tool
 ) -> AsyncGenerator[dict, None]:
-    """Streaming completion. Yields chunks with text deltas and final metadata."""
+    """Streaming completion. Yields chunks with text deltas and final metadata.
+
+    When `tools` includes the web_search server tool, Claude runs searches on
+    Anthropic's servers mid-response. We surface a `web_search` chunk when a
+    search starts and a `sources` chunk (citations) once the turn completes.
+    Server-tool loops can return stop_reason="pause_turn"; we re-invoke to
+    continue, up to a small cap.
+    """
     client = _get_client()
     model = get_model_for_route(route)
 
-    logger.info("LLM stream: route=%s model=%s msgs=%d", route, model, len(messages))
-
-    kwargs = {
-        "model": model,
-        "max_tokens": max_tokens,
-        "messages": messages,
-    }
-    if temperature is not None:
-        kwargs["temperature"] = temperature
-    if system:
-        kwargs["system"] = system
+    logger.info("LLM stream: route=%s model=%s msgs=%d tools=%s",
+                route, model, len(messages), bool(tools))
 
     input_tokens = 0
     output_tokens = 0
     cache_creation_tokens = 0
     cache_read_tokens = 0
+    web_search_requests = 0
+    sources: list[dict] = []
 
-    async with client.messages.stream(**kwargs) as stream_resp:
-        async for event in stream_resp:
-            if event.type == "content_block_delta":
-                if hasattr(event.delta, "text"):
-                    yield {"type": "text_delta", "text": event.delta.text}
+    convo = list(messages)
+    max_continuations = 3
 
-            elif event.type == "message_start":
-                usage = getattr(event.message, "usage", None)
-                if usage:
-                    input_tokens = getattr(usage, "input_tokens", 0) or 0
-                    cache_creation_tokens = getattr(usage, "cache_creation_input_tokens", 0) or 0
-                    cache_read_tokens = getattr(usage, "cache_read_input_tokens", 0) or 0
+    for _attempt in range(max_continuations + 1):
+        kwargs = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "messages": convo,
+        }
+        if temperature is not None:
+            kwargs["temperature"] = temperature
+        if system:
+            kwargs["system"] = system
+        if tools:
+            kwargs["tools"] = tools
 
-            elif event.type == "message_delta":
-                if hasattr(event.usage, "output_tokens"):
-                    output_tokens = event.usage.output_tokens
+        async with client.messages.stream(**kwargs) as stream_resp:
+            async for event in stream_resp:
+                if event.type == "content_block_delta":
+                    if hasattr(event.delta, "text"):
+                        yield {"type": "text_delta", "text": event.delta.text}
 
-    # Track usage after stream completes. Cache reads are billed at 10% of the
-    # base input rate — meter them separately so the sparkline stays honest.
+                elif event.type == "content_block_start":
+                    block = getattr(event, "content_block", None)
+                    if getattr(block, "type", None) == "server_tool_use" \
+                            and getattr(block, "name", None) == "web_search":
+                        query = ""
+                        binp = getattr(block, "input", None)
+                        if isinstance(binp, dict):
+                            query = binp.get("query", "") or ""
+                        yield {"type": "web_search", "query": query}
+
+            final = await stream_resp.get_final_message()
+
+        # Accumulate usage across (possibly multiple) billed requests.
+        usage = getattr(final, "usage", None)
+        if usage:
+            input_tokens += getattr(usage, "input_tokens", 0) or 0
+            output_tokens += getattr(usage, "output_tokens", 0) or 0
+            cache_creation_tokens += getattr(usage, "cache_creation_input_tokens", 0) or 0
+            cache_read_tokens += getattr(usage, "cache_read_input_tokens", 0) or 0
+            stu = getattr(usage, "server_tool_use", None)
+            if stu is not None:
+                web_search_requests += getattr(stu, "web_search_requests", 0) or 0
+
+        sources.extend(_extract_sources(getattr(final, "content", None)))
+
+        # Server tool paused mid-turn — re-send with the partial assistant turn
+        # appended so it resumes. Any other stop reason ends the turn.
+        if getattr(final, "stop_reason", None) == "pause_turn":
+            convo = convo + [{"role": "assistant", "content": final.content}]
+            continue
+        break
+
     total_spend = budget_tracker.record_usage(
         model=model,
         input_tokens=input_tokens,
@@ -170,16 +226,23 @@ async def stream(
         cache_creation_tokens=cache_creation_tokens,
         cache_read_tokens=cache_read_tokens,
     )
+    if web_search_requests:
+        total_spend = budget_tracker.record_web_search(web_search_requests)
 
     logger.info(
-        "LLM stream done: model=%s in=%d cache_w=%d cache_r=%d out=%d cost=$%.4f",
-        model,
-        input_tokens,
-        cache_creation_tokens,
-        cache_read_tokens,
-        output_tokens,
-        total_spend,
+        "LLM stream done: model=%s in=%d cache_w=%d cache_r=%d out=%d web=%d cost=$%.4f",
+        model, input_tokens, cache_creation_tokens, cache_read_tokens,
+        output_tokens, web_search_requests, total_spend,
     )
+
+    if sources:
+        # De-dup across continuations, preserve order.
+        seen, deduped = set(), []
+        for s in sources:
+            if s["url"] not in seen:
+                seen.add(s["url"])
+                deduped.append(s)
+        yield {"type": "sources", "sources": deduped}
 
     yield {
         "type": "done",
@@ -188,6 +251,7 @@ async def stream(
         "input_tokens": input_tokens,
         "cache_read_tokens": cache_read_tokens,
         "output_tokens": output_tokens,
+        "web_search_requests": web_search_requests,
         "monthly_spend": total_spend,
     }
 

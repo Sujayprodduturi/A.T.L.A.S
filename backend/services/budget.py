@@ -27,6 +27,10 @@ _PRICING: dict[str, tuple[float, float, float, float]] = {
 # Fallback pricing for unknown models — assume Sonnet-tier
 _DEFAULT_PRICING: tuple[float, float, float, float] = (3.00, 15.00, 3.75, 0.30)
 
+# Anthropic web-search server tool: $10 per 1,000 searches (billed separately
+# from the tokens of the fetched content).
+_WEB_SEARCH_COST_PER_REQUEST: float = 10.0 / 1000.0
+
 
 class BudgetTracker:
     """Thread-safe monthly spend tracker."""
@@ -153,6 +157,51 @@ class BudgetTracker:
             self._save()
             return total
 
+    def record_web_search(self, requests: int) -> float:
+        """Record web-search server-tool usage. Returns current total spend."""
+        if requests <= 0:
+            return self._data.get("total_cost_usd", 0.0)
+        cost = requests * _WEB_SEARCH_COST_PER_REQUEST
+
+        with self._lock:
+            current_month = datetime.now(timezone.utc).strftime("%Y-%m")
+            if self._data.get("month") != current_month:
+                self._data = {
+                    "month": current_month,
+                    "models": {},
+                    "total_cost_usd": 0.0,
+                    "warning_triggered": False,
+                    "days": self._data.get("days", {}),
+                }
+
+            ws = self._data.setdefault("web_search", {"requests": 0, "cost_usd": 0.0})
+            ws["requests"] += requests
+            ws["cost_usd"] += cost
+
+            self._data["total_cost_usd"] += cost
+            total = self._data["total_cost_usd"]
+
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            days = self._data.setdefault("days", {})
+            day = days.setdefault(today, {"total": 0.0, "models": {}})
+            day["total"] += cost
+            day["models"]["web_search"] = day["models"].get("web_search", 0.0) + cost
+            if len(days) > 14:
+                for stale in sorted(days.keys())[:-14]:
+                    days.pop(stale, None)
+
+            if total >= config.MONTHLY_BUDGET_WARNING and not self._data["warning_triggered"]:
+                self._data["warning_triggered"] = True
+                logger.warning(
+                    "BUDGET WARNING: Monthly spend $%.2f exceeds $%.2f threshold",
+                    total, config.MONTHLY_BUDGET_WARNING,
+                )
+
+            self._save()
+            logger.info("Web search: +%d requests ($%.4f), month total $%.4f",
+                        requests, cost, total)
+            return total
+
     def get_summary(self) -> dict:
         """Return current month spend summary."""
         with self._lock:
@@ -161,6 +210,10 @@ class BudgetTracker:
                 "total_cost_usd": round(self._data.get("total_cost_usd", 0), 4),
                 "warning_threshold": config.MONTHLY_BUDGET_WARNING,
                 "warning_triggered": self._data.get("warning_triggered", False),
+                "web_search": {
+                    "requests": self._data.get("web_search", {}).get("requests", 0),
+                    "cost_usd": round(self._data.get("web_search", {}).get("cost_usd", 0.0), 4),
+                },
                 "models": {
                     model: {
                         "calls": stats["calls"],

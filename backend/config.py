@@ -36,6 +36,12 @@ BACKEND_PORT: int = int(os.getenv("BACKEND_PORT", "8787"))
 TTS_PROVIDER: str = os.getenv("TTS_PROVIDER", "kokoro")
 TTS_VOICE: str = os.getenv("TTS_VOICE", "bm_george")
 
+# ─── Web Search (Anthropic native server tool) ───
+# When enabled, ATLAS can search the web on freeform/news answers. The model
+# decides when to search; WEB_SEARCH_MAX_USES caps searches per query (cost).
+WEB_SEARCH_ENABLED: bool = os.getenv("WEB_SEARCH_ENABLED", "true").lower() == "true"
+WEB_SEARCH_MAX_USES: int = int(os.getenv("WEB_SEARCH_MAX_USES", "5"))
+
 # ─── Voice — Wake Word ───
 WAKE_WORD_ENABLED: bool = os.getenv("WAKE_WORD_ENABLED", "true").lower() == "true"
 WAKE_WORD_THRESHOLD: float = float(os.getenv("WAKE_WORD_THRESHOLD", "0.5"))
