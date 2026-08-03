@@ -220,6 +220,17 @@ function exitSleepMode() {
 }
 
 // ── WEB SEARCH SOURCES ──
+const SEARCH_FILLERS = [
+  "Let me look that up, sir.",
+  "One moment — checking the web.",
+  "Searching the web for that now.",
+  "Let me find that for you.",
+  "Give me a second — pulling that from the web.",
+];
+function pickSearchFiller() {
+  return SEARCH_FILLERS[Math.floor(Math.random() * SEARCH_FILLERS.length)];
+}
+
 function hostOf(url) {
   try { return new URL(url).hostname.replace(/^www\./, ""); }
   catch { return url; }
@@ -315,6 +326,8 @@ async function sendChat(message, route, extras) {
     let ttsStreamDone = false;
     let spokenUpTo = 0;        // chars of fullResponse already queued for TTS
     let playbackStarted = false;
+    let firstChunkDone = false;   // speak the first chunk sooner (clause boundary)
+    let searchFillerDone = false; // spoken filler played once per web search
 
     // Playback loop — runs concurrently with the reader loop
     const playbackLoop = async () => {
@@ -349,17 +362,32 @@ async function sendChat(message, route, extras) {
     function enqueueSentences(text, force) {
       const available = stripMarkdownForSpeech(text.substring(spokenUpTo));
       if (!available.trim()) return;
-      // Find complete sentence boundaries
-      const sentenceRe = /[^.!?\n]+[.!?\n]+(\s|$)/g;
-      let m, lastEnd = 0;
-      while ((m = sentenceRe.exec(available)) !== null) {
-        lastEnd = m.index + m[0].length;
+      let lastEnd = 0;
+      if (!firstChunkDone) {
+        // First audio out ASAP: break on the first clause (,;:) or sentence end,
+        // or a word boundary near ~60 chars if no punctuation has arrived yet.
+        const clause = /[^.!?\n,;:]+[.!?\n,;:]+(\s|$)/.exec(available);
+        if (clause) {
+          lastEnd = clause.index + clause[0].length;
+        } else if (available.length >= 60) {
+          const cut = available.lastIndexOf(" ", 70);
+          lastEnd = cut > 30 ? cut : 0;
+        }
+        if (force && lastEnd <= 0) lastEnd = available.length;
+      } else {
+        // Subsequent chunks: full sentences for natural prosody.
+        const sentenceRe = /[^.!?\n]+[.!?\n]+(\s|$)/g;
+        let m;
+        while ((m = sentenceRe.exec(available)) !== null) {
+          lastEnd = m.index + m[0].length;
+        }
+        if (force) lastEnd = available.length;
       }
-      if (force) lastEnd = available.length;
       if (lastEnd <= 0) return;
       const chunk = available.substring(0, lastEnd).trim();
       if (chunk.length < 3) return;
       spokenUpTo += lastEnd;
+      firstChunkDone = true;
       // Split into ~200-char speech chunks for natural pacing
       const subChunks = splitIntoSpeechChunks(chunk);
       for (const sc of subChunks) {
@@ -401,11 +429,17 @@ async function sendChat(message, route, extras) {
               }
             }
           } else if (evt.type === "web_search") {
-            // Claude kicked off a live web search — show it (only before speech starts)
+            // Claude kicked off a live web search — fill the silence with a short
+            // spoken acknowledgment and show it on the orb.
             state.searching = true;
-            if (!playbackStarted) {
-              const q = (evt.query || "").trim();
-              setOrbState("searching", q ? `"Searching the web — ${q}…"` : undefined);
+            const line = pickSearchFiller();
+            if (!playbackStarted) setOrbState("searching", `"${line}"`);
+            if (!state.muted && !searchFillerDone) {
+              searchFillerDone = true;
+              ttsQueue.push({ text: line, blobPromise: fetchTTSAudio(line) });
+              if (!playbackPromise && ttsQueue.length > 0) {
+                playbackPromise = playbackLoop();
+              }
             }
           } else if (evt.type === "sources") {
             renderSources(evt.sources || []);

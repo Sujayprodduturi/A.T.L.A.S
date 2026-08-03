@@ -77,6 +77,16 @@ class KokoroTTS(TTSProvider):
             logger.error("TTS synthesis failed: %s", e)
             raise
 
+    def warm(self):
+        """Load the model and run one tiny synth so the first real request is hot.
+        Synchronous + CPU-bound — call via asyncio.to_thread from startup."""
+        self._ensure_model()
+        try:
+            self._model.create("Online.", voice=self._default_voice, speed=1.0)
+            logger.info("Kokoro TTS pre-warmed")
+        except Exception as e:
+            logger.warning("TTS warm synth failed: %s", e)
+
     def available_voices(self) -> list[str]:
         """Return Kokoro voice IDs. British male voices recommended for ATLAS."""
         return [

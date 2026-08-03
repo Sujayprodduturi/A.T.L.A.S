@@ -566,6 +566,11 @@ async def chat(req: ChatRequest):
             "max_uses": config.WEB_SEARCH_MAX_USES,
         }]
 
+    # Voice-latency: Sonnet 5 defaults to adaptive thinking ON, which delays the
+    # first spoken word by seconds. For the interactive chat route, disable it so
+    # ATLAS starts talking immediately. (Web search still grounds the answer.)
+    thinking_cfg = {"type": "disabled"} if route == "freeform" else None
+
     # Step 4: Stream response
     from services.agent_registry import registry
 
@@ -590,6 +595,7 @@ async def chat(req: ChatRequest):
                 system=system_prompt,
                 route=route,
                 tools=web_tools,
+                thinking=thinking_cfg,
             ):
                 yield f"data: {json.dumps(chunk)}\n\n"
 

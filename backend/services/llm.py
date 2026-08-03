@@ -143,6 +143,7 @@ async def stream(
     max_tokens: int = 4096,
     temperature: Optional[float] = None,
     tools: Optional[list[dict]] = None,   # e.g. Anthropic web_search server tool
+    thinking: Optional[dict] = None,      # e.g. {"type": "disabled"} for low-latency voice
 ) -> AsyncGenerator[dict, None]:
     """Streaming completion. Yields chunks with text deltas and final metadata.
 
@@ -180,6 +181,8 @@ async def stream(
             kwargs["system"] = system
         if tools:
             kwargs["tools"] = tools
+        if thinking:
+            kwargs["thinking"] = thinking
 
         async with client.messages.stream(**kwargs) as stream_resp:
             async for event in stream_resp:

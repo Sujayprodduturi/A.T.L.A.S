@@ -39,6 +39,19 @@ async def lifespan(app: FastAPI):
     """Startup and shutdown hooks."""
     # ── Startup ──
     start_watcher()
+
+    # Pre-warm TTS in the background so the first spoken reply isn't cold
+    # (Kokoro's ONNX model load is otherwise paid on the first synth).
+    async def _warm_tts():
+        try:
+            from services.tts import get_provider
+            warm = getattr(get_provider(), "warm", None)
+            if warm:
+                await _asyncio.to_thread(warm)
+        except Exception as e:
+            logging.getLogger("atlas.tts").warning("TTS warm-up failed: %s", e)
+    _asyncio.create_task(_warm_tts())
+
     agent_registry.attach_ws(ws_manager)
     intel_scanner.attach_ws(ws_manager)
     await scheduler.start(ws_manager)
