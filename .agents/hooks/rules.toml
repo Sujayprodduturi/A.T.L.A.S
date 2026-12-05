@@ -1,0 +1,7 @@
+# A.T.L.A.S cross-harness hook rules (Claude Code, Codex, Antigravity, T3 Code).
+
+[[context]]
+id = "atlas-memory"
+when = "session-start"
+message = "ATLAS memory follows. Remember: develop on `dev`, keep `main` stable, vault lives at C:/A.T.L.A.S/vault."
+file = "memory/MEMORY.md"

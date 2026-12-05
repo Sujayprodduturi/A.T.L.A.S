@@ -23,7 +23,7 @@ GOOGLE_CREDENTIALS_PATH: str = os.getenv(
 )
 
 # ─── Vault ───
-VAULT_ROOT: Path = Path(os.getenv("VAULT_ROOT", r"C:\AI Operations Platform"))
+VAULT_ROOT: Path = Path(os.getenv("VAULT_ROOT", str(_project_root / "vault")))
 ATLAS_BRAIN_DIR: Path = VAULT_ROOT / "08 - ATLAS"
 SESSION_HANDOVER: Path = VAULT_ROOT / "00 - Context" / "Session Handover.md"
 DECISION_LOG: Path = VAULT_ROOT / "03 - Ideas & Decisions" / "Decision Log.md"

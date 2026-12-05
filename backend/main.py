@@ -140,5 +140,8 @@ if __name__ == "__main__":
         "main:app",
         host=BACKEND_HOST,
         port=BACKEND_PORT,
-        reload=True,
+        # Electron launches this file directly.  Uvicorn's Windows reloader
+        # starts a multiprocessing child, which can fail before the backend
+        # binds the port and leaves Electron waiting forever on /health.
+        reload=False,
     )
