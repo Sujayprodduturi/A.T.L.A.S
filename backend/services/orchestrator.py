@@ -12,6 +12,7 @@ Mic Respawn, GRAIN) and product repos:
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import json
 import logging
 import sqlite3
@@ -118,9 +119,10 @@ _ws_manager = None
 _watchers: dict[str, asyncio.Task] = {}
 _db_path_override: Optional[Path] = None
 
-# Optional Phase 2 QA supervisor callback:
+# Optional Phase 2 QA supervisor callback (defaults to `_default_qa_supervisor`):
 # async def supervisor(job: dict, worker_result: dict) -> dict
 _qa_supervisor: Optional[Callable[[dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]] = None
+_qa_supervisor_custom: bool = False
 
 
 def attach_ws(ws_manager) -> None:
@@ -131,8 +133,9 @@ def attach_ws(ws_manager) -> None:
 def set_qa_supervisor(
     fn: Optional[Callable[[dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]]
 ) -> None:
-    global _qa_supervisor
+    global _qa_supervisor, _qa_supervisor_custom
     _qa_supervisor = fn
+    _qa_supervisor_custom = fn is not None
 
 
 def set_db_path(path: Optional[Path]) -> None:
@@ -145,12 +148,28 @@ def get_db_path() -> Path:
     return _db_path_override or ORCHESTRATOR_DB
 
 
-def _connect() -> sqlite3.Connection:
+@contextmanager
+def _connect():
     db_path = get_db_path()
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), timeout=15.0)
     conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def _register_watcher(job_id: str, task: asyncio.Task) -> None:
+    """Track the latest watcher task for `job_id`, removing only if still current."""
+    _watchers[job_id] = task
+
+    def _cleanup(done_task: asyncio.Task) -> None:
+        if _watchers.get(job_id) is done_task:
+            _watchers.pop(job_id, None)
+
+    task.add_done_callback(_cleanup)
 
 
 def init_db() -> None:
@@ -392,8 +411,7 @@ async def dispatch_job(
             ),
             name=f"atlas-orch-{job_id}",
         )
-        _watchers[job_id] = task
-        task.add_done_callback(lambda _t, jid=job_id: _watchers.pop(jid, None))
+        _register_watcher(job_id, task)
 
     return job
 
@@ -549,12 +567,14 @@ async def _handle_turn_result(job_id: str, result: dict[str, Any]) -> None:
             await _broadcast(evt, failed)
         return
 
-    # If Phase 2 QA supervisor is registered, run it for content workflows
-    if _qa_supervisor is not None and job["workflow"] in {"twist-mechanics", "mic-respawn", "grain"}:
-        await _qa_supervisor(job, result)
-        return
+    # Run QA supervisor + Tiered Publish Gate for content workflows
+    if job["workflow"] in {"twist-mechanics", "mic-respawn", "grain"}:
+        supervisor_fn = _qa_supervisor if _qa_supervisor_custom else _default_qa_supervisor
+        if supervisor_fn is not None:
+            await supervisor_fn(job, result)
+            return
 
-    # Phase 1 default completion path (dry-run / custom jobs without QA supervisor)
+    # Default completion path (dry-run / custom jobs without QA supervisor)
     completed = update_job(
         job_id,
         state=STATE_COMPLETED,
@@ -591,8 +611,7 @@ async def approve_job(
         _send_and_watch_job(job_id, order, is_publish_order=True),
         name=f"atlas-orch-pub-{job_id}",
     )
-    _watchers[job_id] = task
-    task.add_done_callback(lambda _t, jid=job_id: _watchers.pop(jid, None))
+    _register_watcher(job_id, task)
 
     updated = update_job(
         job_id,
@@ -641,8 +660,7 @@ async def revise_job(
         _send_and_watch_job(job_id, msg, is_publish_order=False),
         name=f"atlas-orch-rev-{job_id}-{next_rev}",
     )
-    _watchers[job_id] = task
-    task.add_done_callback(lambda _t, jid=job_id: _watchers.pop(jid, None))
+    _register_watcher(job_id, task)
     return updated
 
 
@@ -792,3 +810,275 @@ async def shutdown() -> None:
         if not task.done():
             task.cancel()
     _watchers.clear()
+
+
+# ═══════════════════════════════════════════════════════════
+# PHASE 2 — SONNET 5 QA SUPERVISOR & TIERED PUBLISH GATE
+# ═══════════════════════════════════════════════════════════
+
+REQUIRED_WORKER_OUTPUT_FIELDS = (
+    "channel",
+    "workflow_stage",
+    "title",
+    "artifact_paths",
+    "preview_url",
+    "video_reviewer_verdict",
+    "campaign_budget_verified",
+    "copyright_status",
+    "risk_flags",
+    "recommended_action",
+    "proposed_publish_at_ist",
+    "summary",
+)
+
+
+def validate_worker_output(worker_output: Optional[dict[str, Any]]) -> list[str]:
+    """Return a list of schema/contract violations for `worker-output-schema.json`."""
+    if not isinstance(worker_output, dict):
+        return ["Missing structured JSON output matching worker-output-schema.json."]
+    missing = [k for k in REQUIRED_WORKER_OUTPUT_FIELDS if k not in worker_output]
+    if missing:
+        return [f"Missing required worker output fields: {', '.join(missing)}"]
+    return []
+
+
+def evaluate_publish_gate(job: dict[str, Any], worker_output: dict[str, Any]) -> tuple[str, str]:
+    """Apply the Tiered Publish Gate rules deterministically.
+
+    Returns:
+        ("auto_schedule", reason) ONLY for routine clean funded Mic Respawn clips.
+        ("escalate_to_sujay", reason) for Twist Mechanics, GRAIN, any copyright/risk flag,
+        new campaign first clip, or unverified budget.
+    """
+    channel = (worker_output.get("channel") or job.get("workflow") or "").strip().lower()
+    verdict = (worker_output.get("video_reviewer_verdict") or "").strip().upper()
+    budget_ok = bool(worker_output.get("campaign_budget_verified", False))
+    copyright_status = (worker_output.get("copyright_status") or "").strip().lower()
+    risk_flags = worker_output.get("risk_flags") or []
+    rec_action = (worker_output.get("recommended_action") or "").strip().lower()
+    stage = (worker_output.get("workflow_stage") or "").strip().lower()
+
+    if verdict != "PASS":
+        return ("escalate_to_sujay", f"video_reviewer_verdict is {verdict!r}, not PASS")
+    if stage == "blocked":
+        return ("escalate_to_sujay", "Worker reported workflow_stage=blocked")
+    if copyright_status == "flagged":
+        return ("escalate_to_sujay", "Copyright / Content ID flagged")
+    if risk_flags:
+        return ("escalate_to_sujay", f"Risk flags present: {', '.join(str(f) for f in risk_flags)}")
+    if rec_action == "escalate_to_sujay":
+        return ("escalate_to_sujay", "Worker explicitly recommended escalate_to_sujay")
+    if channel in {"twist-mechanics", "grain"}:
+        return (
+            "escalate_to_sujay",
+            f"{channel} requires Sujay approval under the Tiered Publish Gate (first 10 consecutive passes).",
+        )
+    if channel == "mic-respawn":
+        if not budget_ok:
+            return ("escalate_to_sujay", "Mic Respawn campaign_budget_verified is False")
+        if copyright_status != "clean":
+            return ("escalate_to_sujay", f"Mic Respawn copyright_status is {copyright_status!r} (must be 'clean')")
+        return (
+            "auto_schedule",
+            "Routine Mic Respawn funded clip passed reviewer, live budget > $0, copyright clean, zero risk flags.",
+        )
+
+    return ("escalate_to_sujay", f"Default human gate for channel={channel!r}")
+
+
+async def _run_sonnet_qa(
+    job: dict[str, Any],
+    worker_output: Optional[dict[str, Any]],
+    reply_text: str,
+) -> dict[str, Any]:
+    """Ask Sonnet 5 (`route='qa_supervisor'`) to inspect worker output against channel rules.
+
+    All token usage is logged via `services.budget.tracker` inside `llm.complete`.
+    Falls back deterministically if the LLM call errors.
+    """
+    from services import llm
+
+    system_prompt = (
+        "You are ATLAS's QA Supervisor (Sonnet 5). Inspect a Content Studio T3 worker's "
+        "structured output against channel standards:\n"
+        "- twist-mechanics: 2026-12-05 density rules (pauses <= 6%, near-still <= 6%, hero head 25-40%, "
+        "visual rival-loses payoff, zero summary epilogue), 5-stage video-reviewer PASS.\n"
+        "- mic-respawn: live remaining campaign budget > $0 verified BEFORE rendering, >= 1% engagement "
+        "debate/opinion trigger + pinned comment, copyright clean, video-reviewer PASS.\n"
+        "- grain: studio-grade editorial2d / flat2d ONLY (ZERO paper-craft, claymation, ink-wash), "
+        "5-stage video-reviewer PASS.\n\n"
+        "Respond with ONLY a JSON object (no markdown fences):\n"
+        '{"verdict": "PASS" | "REVISE" | "ESCALATE", '
+        '"notes": "<1-2 concise plain-English sentences>", '
+        '"revision_instructions": "<concrete fix instructions if REVISE, else empty string>"}'
+    )
+    user_payload = json.dumps(
+        {
+            "job_id": job["id"],
+            "workflow": job["workflow"],
+            "revision_count": job["revision_count"],
+            "max_revisions": job["max_revisions"],
+            "worker_output": worker_output,
+            "reply_excerpt": (reply_text or "")[:1500],
+        },
+        ensure_ascii=False,
+    )
+
+    try:
+        resp = await llm.complete(
+            messages=[{"role": "user", "content": user_payload}],
+            system=system_prompt,
+            route="qa_supervisor",
+            max_tokens=512,
+            temperature=0.0,
+        )
+        raw_text = (resp.get("text") or "").strip()
+        if "```" in raw_text:
+            raw_text = raw_text.split("```", 2)[1]
+            if raw_text.lstrip().startswith("json"):
+                raw_text = raw_text.lstrip()[4:]
+            raw_text = raw_text.strip()
+        parsed = json.loads(raw_text)
+        verdict = str(parsed.get("verdict", "ESCALATE")).upper()
+        if verdict not in {"PASS", "REVISE", "ESCALATE"}:
+            verdict = "ESCALATE"
+        return {
+            "verdict": verdict,
+            "notes": str(parsed.get("notes", "")),
+            "revision_instructions": str(parsed.get("revision_instructions", "")),
+        }
+    except Exception as exc:
+        logger.warning("Sonnet QA supervisor fallback for %s: %s", job["id"], exc)
+        if not worker_output:
+            return {
+                "verdict": "REVISE",
+                "notes": "Missing structured worker JSON output.",
+                "revision_instructions": "Return valid JSON matching C:\\Content\\plans\\worker-output-schema.json.",
+            }
+        if str(worker_output.get("video_reviewer_verdict", "")).upper() != "PASS":
+            return {
+                "verdict": "REVISE",
+                "notes": "video_reviewer_verdict did not PASS.",
+                "revision_instructions": (
+                    f"Fix all video-reviewer issues noted in summary: {worker_output.get('summary', '')}"
+                ),
+            }
+        return {
+            "verdict": "PASS",
+            "notes": "Deterministic fallback PASS (reviewer PASS).",
+            "revision_instructions": "",
+        }
+
+
+async def _escalate_job(job_id: str, verdict: str, notes: str) -> dict[str, Any]:
+    escalated = update_job(
+        job_id,
+        state=STATE_AWAITING_SUJAY,
+        qa_verdict=verdict,
+        qa_notes=notes[:1000],
+        event_type="awaiting_sujay",
+        event_detail=notes[:500],
+    )
+    assert escalated is not None
+    await _broadcast("approval_needed", escalated, extra={"reason": notes})
+    return escalated
+
+
+async def _default_qa_supervisor(job: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    """Phase 2 QA Supervisor Loop + Tiered Publish Gate."""
+    job_id = job["id"]
+    worker_out = job.get("worker_output") or _extract_worker_output(result)
+    reply_text = str(result.get("reply") or job.get("last_reply") or "")
+    rev_count = int(job.get("revision_count", 0))
+    max_revs = int(job.get("max_revisions", 3))
+
+    # 1. Validate schema presence
+    schema_errors = validate_worker_output(worker_out)
+    if schema_errors:
+        if rev_count < max_revs and job.get("thread_id"):
+            feedback = " ".join(schema_errors) + " Please return the complete JSON payload."
+            return await revise_job(job_id, feedback, by_supervisor=True)
+        return await _escalate_job(
+            job_id,
+            "SCHEMA_FAIL",
+            f"Max revisions ({rev_count}/{max_revs}) reached with schema errors: {'; '.join(schema_errors)}",
+        )
+
+    assert worker_out is not None
+    reviewer_verdict = str(worker_out.get("video_reviewer_verdict", "")).upper()
+    rec_action = str(worker_out.get("recommended_action", "")).lower()
+    copyright_status = str(worker_out.get("copyright_status", "")).lower()
+    stage = str(worker_out.get("workflow_stage", "")).lower()
+
+    # 2. Hard human blockers — escalate immediately without burning revision loops
+    if stage == "blocked" or copyright_status == "flagged":
+        reason = (
+            "Copyright / Content ID flagged — requires Sujay review."
+            if copyright_status == "flagged"
+            else f"Worker blocked: {worker_out.get('summary', '')}"
+        )
+        return await _escalate_job(job_id, "ESCALATE", reason)
+
+    # 3. Failed video-reviewer or worker asked for revision
+    if reviewer_verdict == "FAIL" or rec_action == "revise":
+        if rev_count >= max_revs:
+            return await _escalate_job(
+                job_id,
+                "MAX_REVISIONS",
+                f"Reached max automated revisions ({rev_count}/{max_revs}) and video-reviewer still failed. Needs Sujay.",
+            )
+        qa = await _run_sonnet_qa(job, worker_out, reply_text)
+        instructions = (
+            qa.get("revision_instructions")
+            or f"video_reviewer_verdict=FAIL. Address all issues in summary: {worker_out.get('summary', '')}"
+        )
+        return await revise_job(job_id, instructions, by_supervisor=True)
+
+    # 4. Run Sonnet 5 QA review against channel standards
+    qa = await _run_sonnet_qa(job, worker_out, reply_text)
+    if qa["verdict"] == "REVISE":
+        if rev_count >= max_revs:
+            return await _escalate_job(
+                job_id,
+                "MAX_REVISIONS",
+                f"Reached max automated revisions ({rev_count}/{max_revs}). QA notes: {qa['notes']}",
+            )
+        instructions = qa.get("revision_instructions") or qa.get("notes") or "Tighten quality to channel standard."
+        return await revise_job(job_id, instructions, by_supervisor=True)
+
+    if qa["verdict"] == "ESCALATE":
+        return await _escalate_job(job_id, "ESCALATE", qa.get("notes") or "QA Supervisor escalated for Sujay review.")
+
+    # 5. QA passed -> apply deterministic Tiered Publish Gate
+    gate_decision, gate_reason = evaluate_publish_gate(job, worker_out)
+    if gate_decision == "auto_schedule":
+        slot = worker_out.get("proposed_publish_at_ist") or "18:30-23:30 IST / 22:00-03:00 JST (or 03:00-05:30 IST / 06:30-09:00 JST)"
+        order = (
+            f"[ATLAS Auto-Schedule Gate: APPROVED] {gate_reason}\n"
+            f"Proceed to schedule/publish in the approved window ({slot}), submit to Content Rewards, "
+            "post + pin the engagement opinion comment, log live URLs in uploads.md & channel.md, "
+            "and return updated JSON."
+        )
+        updated = update_job(
+            job_id,
+            state=STATE_DISPATCHED_TO_PUBLISH,
+            qa_verdict="AUTO_SCHEDULE",
+            qa_notes=f"{qa.get('notes', '')} | {gate_reason}".strip(" |"),
+            event_type="auto_schedule_dispatched",
+            event_detail=gate_reason,
+        )
+        assert updated is not None
+        await _broadcast("job_updated", updated)
+        task = asyncio.create_task(
+            _send_and_watch_job(job_id, order, is_publish_order=True),
+            name=f"atlas-orch-autopub-{job_id}",
+        )
+        _register_watcher(job_id, task)
+        return updated
+
+    return await _escalate_job(
+        job_id,
+        "PASS_AWAITING_SUJAY",
+        f"{qa.get('notes', '')} | {gate_reason}".strip(" |"),
+    )
+

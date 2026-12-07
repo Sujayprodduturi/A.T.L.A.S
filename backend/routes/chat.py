@@ -21,6 +21,7 @@ from services import tasks_file
 from services import dismisser
 from services import scheduled_tasks
 from services import article_fetcher
+from services import orchestrator
 from services.budget import tracker as budget_tracker
 from routes.events import ws_manager
 import config
@@ -182,6 +183,8 @@ async def chat(req: ChatRequest):
                 route = "email_lookup"
             elif intent in ("task_add", "task_done", "mark_done", "task_list"):
                 route = "quick_ack"
+            elif intent in ("orchestrate", "approval_reply"):
+                route = "quick_ack"
             elif intent == "scheduled_query":
                 route = "freeform"
             elif intent in ("mute", "sync", "mode_switch", "sleep_mode"):
@@ -310,6 +313,107 @@ async def chat(req: ChatRequest):
             logger.warning("scheduled_query handling failed: %s", e)
             scheduled_result = {"status": "error", "reason": str(e)}
 
+    # Step 1e: Handle orchestrate — dispatch a new T3 session or report queue status
+    orchestrate_result: Optional[dict] = None
+    if intent_name == "orchestrate":
+        try:
+            extract = await llm.complete(
+                messages=[{"role": "user", "content": req.message}],
+                system=(
+                    "You are ATLAS's T3 orchestrator parser. Determine whether the user wants to "
+                    "dispatch a new T3 worker session or just check the queue status.\n"
+                    "Respond with ONLY a JSON object (no markdown):\n"
+                    '{"action": "dispatch" | "status", '
+                    '"project": "content" | "atlas" | "copilot" | "agent-stack", '
+                    '"workflow": "twist-mechanics" | "mic-respawn" | "grain" | "custom", '
+                    '"title": "<short title, max 60 chars>", '
+                    '"message": "<clear task prompt for the T3 worker>"}'
+                ),
+                route="intent_classifier",
+                max_tokens=200,
+                temperature=0.0,
+            )
+            raw_t = extract["text"].strip()
+            fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_t, re.DOTALL)
+            if fence:
+                raw_t = fence.group(1)
+            parsed = json.loads(raw_t)
+            if parsed.get("action") == "dispatch" and parsed.get("message"):
+                job = await orchestrator.dispatch_job(
+                    project=parsed.get("project") or "content",
+                    workflow=parsed.get("workflow") or "custom",
+                    title=parsed.get("title") or None,
+                    message=parsed["message"],
+                )
+                orchestrate_result = {"status": "dispatched", "job": job}
+            else:
+                jobs = orchestrator.list_jobs(limit=10)
+                orchestrate_result = {"status": "status", "jobs": jobs}
+        except Exception as e:
+            logger.warning("orchestrate handling failed: %s", e)
+            orchestrate_result = {"status": "error", "reason": str(e)}
+
+    # Step 1f: Handle approval_reply — approve, revise, or cancel an awaiting job
+    approval_result: Optional[dict] = None
+    if intent_name == "approval_reply":
+        try:
+            pending_jobs = orchestrator.list_jobs(state=orchestrator.STATE_AWAITING_SUJAY, limit=10)
+            all_recent = pending_jobs or orchestrator.list_jobs(limit=10)
+            if not all_recent:
+                approval_result = {"status": "no_jobs"}
+            else:
+                candidates_summary = "\n".join(
+                    f"- id={j['id']} workflow={j['workflow']} state={j['state']} title={j['title']}"
+                    for j in all_recent
+                )
+                extract = await llm.complete(
+                    messages=[{
+                        "role": "user",
+                        "content": f"User message: {req.message}\n\nCandidate jobs:\n{candidates_summary}",
+                    }],
+                    system=(
+                        "Match the user's approval/revision/cancel reply to one candidate job.\n"
+                        "Respond with ONLY a JSON object (no markdown):\n"
+                        '{"action": "approve" | "revise" | "cancel", '
+                        '"job_id": "<exact id from candidates or empty string>", '
+                        '"publish_at_ist": "<requested schedule time if any, else empty string>", '
+                        '"feedback": "<revision instructions or approval note>"}'
+                    ),
+                    route="intent_classifier",
+                    max_tokens=200,
+                    temperature=0.0,
+                )
+                raw_t = extract["text"].strip()
+                fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_t, re.DOTALL)
+                if fence:
+                    raw_t = fence.group(1)
+                parsed = json.loads(raw_t)
+                target_id = (parsed.get("job_id") or "").strip()
+                if not target_id and len(pending_jobs) == 1:
+                    target_id = pending_jobs[0]["id"]
+                action = (parsed.get("action") or "").lower()
+                if not target_id:
+                    approval_result = {"status": "ambiguous", "candidates": all_recent[:5]}
+                elif action == "approve":
+                    job = await orchestrator.approve_job(
+                        target_id,
+                        note=parsed.get("feedback", ""),
+                        publish_at_ist=parsed.get("publish_at_ist", ""),
+                    )
+                    approval_result = {"status": "approved", "job": job}
+                elif action == "revise":
+                    fb = (parsed.get("feedback") or req.message).strip()
+                    job = await orchestrator.revise_job(target_id, fb, by_supervisor=False)
+                    approval_result = {"status": "revised", "job": job}
+                elif action == "cancel":
+                    job = await orchestrator.cancel_job(target_id, reason=parsed.get("feedback") or "Cancelled via chat")
+                    approval_result = {"status": "cancelled", "job": job}
+                else:
+                    approval_result = {"status": "ambiguous", "candidates": all_recent[:5]}
+        except Exception as e:
+            logger.warning("approval_reply handling failed: %s", e)
+            approval_result = {"status": "error", "reason": str(e)}
+
     # Step 2: Build the STATIC block (identity, capabilities, rules) with the
     # placeholder still in place — we split at it below so the vault block can
     # get its own cache checkpoint.
@@ -322,18 +426,39 @@ async def chat(req: ChatRequest):
     # SESSION STATE — always changing, never cached.
     connector_status = _build_connector_status()
     ist = timezone(timedelta(hours=5, minutes=30))
+    jst = timezone(timedelta(hours=9))
     now = datetime.now(ist)
+    now_jst = now.astimezone(jst)
     day_n = (now.date() - datetime(2026, 7, 9).date()).days
     session_state = [
         "## SESSION STATE (live, not cached)",
         "",
         f"Date: {now.strftime('%A, %d %B %Y')}",
-        f"Time: {now.strftime('%I:%M %p IST')}",
+        f"Time: {now.strftime('%I:%M %p IST')} / {now_jst.strftime('%I:%M %p JST')}",
         f"Day {day_n} of 90-day MVP mission",
         "",
         "Connector status:",
         connector_status,
     ]
+
+    # Inject compact active T3 orchestrator queue & pending approvals (Block 3 only)
+    try:
+        recent_jobs = orchestrator.list_jobs(limit=8)
+        if recent_jobs:
+            job_lines = []
+            for j in recent_jobs:
+                wo = j.get("worker_output") or {}
+                verdict = wo.get("video_reviewer_verdict") or j.get("qa_verdict") or "-"
+                job_lines.append(
+                    f"- [{j['id']}] {j['workflow']} · {j['state']} · rev {j['revision_count']}/{j['max_revisions']} · QA={verdict} — {j['title'][:60]}"
+                )
+            session_state.append("")
+            session_state.append(
+                "### ACTIVE T3 SESSIONS & APPROVALS\n"
+                + "\n".join(job_lines)
+            )
+    except Exception:
+        pass
 
     # Inject loaded email + event summaries so the LLM can answer "did I get
     # an email from X?" without needing a live Gmail search.
@@ -505,6 +630,52 @@ async def chat(req: ChatRequest):
             session_state.append(
                 f"### SCHEDULED TASK ERROR\n"
                 f"Registry lookup failed: {scheduled_result.get('reason', 'unknown')}."
+            )
+
+    if orchestrate_result:
+        session_state.append("")
+        st = orchestrate_result["status"]
+        if st == "dispatched":
+            j = orchestrate_result["job"]
+            session_state.append(
+                f"### T3 SESSION DISPATCHED\n"
+                f"Launched `{j['id']}` ({j['workflow']} in {j['project']}): {j['title']}.\n"
+                f"Confirm concisely in 1-2 sentences."
+            )
+        elif st == "status":
+            jobs = orchestrate_result.get("jobs", [])
+            session_state.append(
+                f"### T3 ORCHESTRATOR QUEUE ({len(jobs)} recent jobs)\n"
+                "Summarize active sessions and any items awaiting Sujay's approval from ACTIVE T3 SESSIONS & APPROVALS above."
+            )
+        else:
+            session_state.append(
+                f"### ORCHESTRATOR ERROR\nFailed: {orchestrate_result.get('reason', 'unknown')}."
+            )
+
+    if approval_result:
+        session_state.append("")
+        st = approval_result["status"]
+        if st in ("approved", "revised", "cancelled"):
+            j = approval_result["job"]
+            session_state.append(
+                f"### APPROVAL ACTION COMPLETED ({st.upper()})\n"
+                f"Job `{j['id']}` ({j['workflow']} — {j['title']}) is now `{j['state']}`.\n"
+                f"Confirm concisely in 1 sentence."
+            )
+        elif st == "no_jobs":
+            session_state.append(
+                "### NO PENDING APPROVALS\nThere are no orchestrator jobs awaiting approval right now."
+            )
+        elif st == "ambiguous":
+            cands = approval_result.get("candidates", [])
+            lines = "\n".join(f"- {c['id']} ({c['workflow']}): {c['title']}" for c in cands)
+            session_state.append(
+                f"### APPROVAL TARGET AMBIGUOUS\nAsk Sujay which job he meant:\n{lines}"
+            )
+        else:
+            session_state.append(
+                f"### APPROVAL ERROR\nFailed: {approval_result.get('reason', 'unknown')}."
             )
 
     # Step 2b: Fetch the article if the client passed a URL (used by news SUMMARY)

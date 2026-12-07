@@ -1,0 +1,307 @@
+"""Phase 2 unit tests for ATLAS Orchestrator QA Supervisor & Tiered Publish Gate."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+# Ensure backend/ is importable
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from services import orchestrator
+
+
+class DummyWS:
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+
+    async def broadcast(self, data: dict) -> None:
+        self.events.append(data)
+
+
+def _sample_output(**overrides) -> dict:
+    base = {
+        "channel": "mic-respawn",
+        "workflow_stage": "render_ready",
+        "title": "Foltyn GTA 6 Clip 06",
+        "artifact_paths": [r"C:\Content\channels\mic-respawn\out\clip_06.mp4"],
+        "preview_url": "",
+        "video_reviewer_verdict": "PASS",
+        "campaign_budget_verified": True,
+        "copyright_status": "clean",
+        "risk_flags": [],
+        "recommended_action": "auto_schedule",
+        "proposed_publish_at_ist": "2026-12-08 19:00 IST / 22:30 JST",
+        "summary": "Clean funded clip, >=1% debate hook, pinned opinion comment ready.",
+    }
+    base.update(overrides)
+    return base
+
+
+class OrchestratorPhase2Tests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self._db_path = Path(self._tmpdir.name) / "test_jobs.db"
+        orchestrator.set_db_path(self._db_path)
+        orchestrator.set_qa_supervisor(None)  # use default Phase 2 QA supervisor
+        orchestrator.init_db()
+        self.ws = DummyWS()
+        orchestrator.attach_ws(self.ws)
+
+    async def asyncTearDown(self) -> None:
+        await orchestrator.shutdown()
+        orchestrator.set_db_path(None)
+        self._tmpdir.cleanup()
+
+    async def _drain_watchers(self) -> None:
+        for _ in range(10):
+            tasks = list(orchestrator._watchers.values())
+            if not tasks:
+                break
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def test_failed_reviewer_triggers_auto_revision_via_send_message(self) -> None:
+        """(a) Failed reviewer triggers t3_bridge.send_message revision and increments revision_count."""
+        fail_out = _sample_output(
+            channel="twist-mechanics",
+            video_reviewer_verdict="FAIL",
+            recommended_action="revise",
+            summary="Pauses 9.2% exceed 6% density cap.",
+        )
+        pass_out = _sample_output(
+            channel="twist-mechanics",
+            video_reviewer_verdict="PASS",
+            recommended_action="escalate_to_sujay",
+            summary="Fixed pauses to 4.1%; 5-stage reviewer PASS.",
+        )
+
+        mock_start = AsyncMock(return_value={
+            "thread_id": "thread-tm-1",
+            "link": "https://app.t3.codes/threads/tm-1",
+            "status": "completed",
+            "exit_code": 0,
+            "output": fail_out,
+            "reply": "Render v1 ready.",
+            "stderr": "",
+        })
+        mock_send = AsyncMock(return_value={
+            "thread_id": "thread-tm-1",
+            "status": "completed",
+            "exit_code": 0,
+            "output": pass_out,
+            "reply": "Render v2 fixed.",
+            "stderr": "",
+        })
+        mock_llm = AsyncMock(side_effect=[
+            {"text": json.dumps({"verdict": "REVISE", "notes": "Pauses too high", "revision_instructions": "Re-run make_voice.py --max-pause 0.08."})},
+            {"text": json.dumps({"verdict": "PASS", "notes": "Density rules met.", "revision_instructions": ""})},
+        ])
+
+        with patch.object(orchestrator.t3_bridge, "start_thread", mock_start), \
+             patch.object(orchestrator.t3_bridge, "send_message", mock_send), \
+             patch("services.llm.complete", mock_llm):
+            job = await orchestrator.dispatch_job(
+                project="content",
+                workflow="twist-mechanics",
+                message="Produce today's Twist Mechanics Short",
+            )
+            await self._drain_watchers()
+
+        final = orchestrator.get_job(job["id"])
+        assert final is not None
+        self.assertEqual(mock_send.await_count, 1)
+        self.assertIn("make_voice.py --max-pause 0.08", mock_send.await_args.kwargs["message"])
+        self.assertEqual(final["revision_count"], 1)
+        # Twist Mechanics always stops at awaiting_sujay after PASS
+        self.assertEqual(final["state"], orchestrator.STATE_AWAITING_SUJAY)
+        self.assertTrue(any(e["event"] == "approval_needed" for e in self.ws.events))
+
+    async def test_max_revisions_escalates_to_awaiting_sujay(self) -> None:
+        """(b) revision_count == 3 escalates to awaiting_sujay without sending a 4th revision."""
+        fail_out = _sample_output(
+            channel="mic-respawn",
+            video_reviewer_verdict="FAIL",
+            recommended_action="revise",
+            summary="Captions still clipped.",
+        )
+
+        mock_start = AsyncMock(return_value={
+            "thread_id": "thread-mr-max",
+            "link": "https://app.t3.codes/threads/mr-max",
+            "status": "completed",
+            "exit_code": 0,
+            "output": fail_out,
+            "reply": "v1 failed",
+            "stderr": "",
+        })
+        mock_send = AsyncMock(return_value={
+            "thread_id": "thread-mr-max",
+            "status": "completed",
+            "exit_code": 0,
+            "output": fail_out,
+            "reply": "still failed",
+            "stderr": "",
+        })
+        mock_llm = AsyncMock(return_value={
+            "text": json.dumps({
+                "verdict": "REVISE",
+                "notes": "Captions clipped",
+                "revision_instructions": "Lift captions 120px above bottom safe zone.",
+            })
+        })
+
+        with patch.object(orchestrator.t3_bridge, "start_thread", mock_start), \
+             patch.object(orchestrator.t3_bridge, "send_message", mock_send), \
+             patch("services.llm.complete", mock_llm):
+            job = await orchestrator.dispatch_job(
+                project="content",
+                workflow="mic-respawn",
+                message="Produce funded clip",
+                max_revisions=3,
+            )
+            await self._drain_watchers()
+
+        final = orchestrator.get_job(job["id"])
+        assert final is not None
+        self.assertEqual(final["revision_count"], 3)
+        self.assertEqual(mock_send.await_count, 3)
+        self.assertEqual(final["state"], orchestrator.STATE_AWAITING_SUJAY)
+        self.assertEqual(final["qa_verdict"], "MAX_REVISIONS")
+        self.assertTrue(any(e["event"] == "approval_needed" for e in self.ws.events))
+
+    async def test_mic_respawn_clean_funded_clip_auto_schedules(self) -> None:
+        """(c) Clean funded Mic Respawn clip routes to auto_schedule and completes as scheduled_or_published."""
+        clean_out = _sample_output(channel="mic-respawn")
+        published_out = _sample_output(
+            channel="mic-respawn",
+            workflow_stage="scheduled",
+            preview_url="https://youtube.com/shorts/TEST123",
+        )
+
+        mock_start = AsyncMock(return_value={
+            "thread_id": "thread-mr-auto",
+            "link": "https://app.t3.codes/threads/mr-auto",
+            "status": "completed",
+            "exit_code": 0,
+            "output": clean_out,
+            "reply": "Ready to schedule.",
+            "stderr": "",
+        })
+        mock_send = AsyncMock(return_value={
+            "thread_id": "thread-mr-auto",
+            "status": "completed",
+            "exit_code": 0,
+            "output": published_out,
+            "reply": "Scheduled for 19:00 IST / 22:30 JST.",
+            "stderr": "",
+        })
+        mock_llm = AsyncMock(return_value={
+            "text": json.dumps({
+                "verdict": "PASS",
+                "notes": "All Mic Respawn checks passed.",
+                "revision_instructions": "",
+            })
+        })
+
+        with patch.object(orchestrator.t3_bridge, "start_thread", mock_start), \
+             patch.object(orchestrator.t3_bridge, "send_message", mock_send), \
+             patch("services.llm.complete", mock_llm):
+            job = await orchestrator.dispatch_job(
+                project="content",
+                workflow="mic-respawn",
+                message="Produce MCOC funded clip",
+            )
+            await self._drain_watchers()
+
+        final = orchestrator.get_job(job["id"])
+        assert final is not None
+        self.assertEqual(mock_send.await_count, 1)
+        self.assertIn("ATLAS Auto-Schedule Gate: APPROVED", mock_send.await_args.kwargs["message"])
+        self.assertEqual(final["state"], orchestrator.STATE_SCHEDULED_OR_PUBLISHED)
+        self.assertEqual(final["qa_verdict"], "AUTO_SCHEDULE")
+        self.assertTrue(any(e["event"] == "job_completed" for e in self.ws.events))
+
+    async def test_grain_and_copyright_flags_always_escalate(self) -> None:
+        """(d) Twist Mechanics, GRAIN, and copyright-flagged clips ALWAYS escalate to awaiting_sujay."""
+        # 1. GRAIN PASS -> still escalates
+        grain_out = _sample_output(
+            channel="grain",
+            copyright_status="clean",
+            recommended_action="auto_schedule",  # even if worker mistakenly says auto_schedule
+        )
+        decision, _ = orchestrator.evaluate_publish_gate({"workflow": "grain"}, grain_out)
+        self.assertEqual(decision, "escalate_to_sujay")
+
+        # 2. Twist Mechanics PASS -> still escalates
+        tm_out = _sample_output(
+            channel="twist-mechanics",
+            copyright_status="clean",
+            recommended_action="auto_schedule",
+        )
+        decision, _ = orchestrator.evaluate_publish_gate({"workflow": "twist-mechanics"}, tm_out)
+        self.assertEqual(decision, "escalate_to_sujay")
+
+        # 3. Mic Respawn copyright flagged -> escalates immediately without calling send_message
+        flagged_out = _sample_output(
+            channel="mic-respawn",
+            copyright_status="flagged",
+            risk_flags=["@MrBeastGaming Content ID claim"],
+        )
+        mock_start = AsyncMock(return_value={
+            "thread_id": "thread-mr-flag",
+            "link": "https://app.t3.codes/threads/mr-flag",
+            "status": "completed",
+            "exit_code": 0,
+            "output": flagged_out,
+            "reply": "Copyright flagged.",
+            "stderr": "",
+        })
+        mock_send = AsyncMock()
+        with patch.object(orchestrator.t3_bridge, "start_thread", mock_start), \
+             patch.object(orchestrator.t3_bridge, "send_message", mock_send):
+            job = await orchestrator.dispatch_job(
+                project="content",
+                workflow="mic-respawn",
+                message="Produce MrBeast clip",
+            )
+            await self._drain_watchers()
+
+        final = orchestrator.get_job(job["id"])
+        assert final is not None
+        self.assertEqual(final["state"], orchestrator.STATE_AWAITING_SUJAY)
+        self.assertEqual(mock_send.await_count, 0)
+
+    async def test_exit_code_2_escalates_for_human_input(self) -> None:
+        """(e) Worker returning exit code 2 (waiting_for_answer) transitions to awaiting_sujay."""
+        mock_start = AsyncMock(return_value={
+            "thread_id": "thread-wait-2",
+            "link": "https://app.t3.codes/threads/wait-2",
+            "status": "waiting_for_answer",
+            "exit_code": 2,
+            "output": None,
+            "reply": "Which hook variant do you prefer?",
+            "stderr": "",
+        })
+        with patch.object(orchestrator.t3_bridge, "start_thread", mock_start):
+            job = await orchestrator.dispatch_job(
+                project="content",
+                workflow="grain",
+                message="Draft GRAIN flagship reel",
+            )
+            await self._drain_watchers()
+
+        final = orchestrator.get_job(job["id"])
+        assert final is not None
+        self.assertEqual(final["state"], orchestrator.STATE_AWAITING_SUJAY)
+        self.assertEqual(final["qa_verdict"], "NEEDS_INPUT")
+
+
+if __name__ == "__main__":
+    unittest.main()

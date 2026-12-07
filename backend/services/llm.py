@@ -37,6 +37,7 @@ _MODEL_MAP: dict[str, str] = {
     "file_summary": config.ANTHROPIC_MODEL_REASONING,
     "event_brief": config.ANTHROPIC_MODEL_REASONING,
     "draft_reply": config.ANTHROPIC_MODEL_REASONING,
+    "qa_supervisor": config.ANTHROPIC_MODEL_REASONING,
 }
 
 # ─── Singleton client ───
@@ -278,6 +279,8 @@ Valid intents:
 - "task_list" — wants to see current tasks/priorities
 - "news" — wants news or competitor intel
 - "agents_run" — wants to trigger a managed agent
+- "orchestrate" — wants to launch, run, or check status of a T3 Code production session or repo job: e.g. "make today's Twist Mechanics Short", "start a Mic Respawn clip", "kick off a GRAIN reel", "what T3 sessions are running", "check orchestrator queue"
+- "approval_reply" — wants to approve, schedule, request revisions on, or cancel a pending ATLAS orchestrator job awaiting approval: e.g. "approve the GRAIN reel and schedule at 7 PM IST", "revise the Twist Mechanics short — tighten the hook", "cancel the Mic Respawn job"
 - "vault_read" — wants to read a vault file
 - "sleep_mode" — user is done for the day, signing off, taking a day off, or winding down. This is NOT mute — it is an end-of-session farewell. Match this for: "done for the day", "done for today", "day off", "sleep time", "signing off", "I'm out", "shutting down", "going offline", "taking a break", "ATLAS done for the day", "call it a day", "good night", "logging off", "winding down". If the message implies the user is LEAVING or STOPPING WORK, use sleep_mode — not mute.
 - "mode_switch" — wants to switch mode (ops/focus/evening)
