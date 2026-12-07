@@ -20,8 +20,10 @@ from routes.tasks import router as tasks_router
 from routes.tasks_file import router as tasks_file_router
 from routes.events import router as events_router, ws_manager
 from routes.metrics import router as metrics_router
+from routes.orchestrator import router as orchestrator_router
 from services import scheduler
 from services import intel_scanner
+from services import orchestrator
 from services import wake
 from services.agent_registry import registry as agent_registry
 
@@ -54,6 +56,8 @@ async def lifespan(app: FastAPI):
 
     agent_registry.attach_ws(ws_manager)
     intel_scanner.attach_ws(ws_manager)
+    orchestrator.init_db()
+    orchestrator.attach_ws(ws_manager)
     await scheduler.start(ws_manager)
 
     # Wake word listener — bridges "Hey ATLAS" detection to a WebSocket
@@ -80,6 +84,7 @@ async def lifespan(app: FastAPI):
     # ── Shutdown ──
     wake.stop_listener()
     await scheduler.stop()
+    await orchestrator.shutdown()
     stop_watcher()
 
 
@@ -110,6 +115,7 @@ app.include_router(tasks_router)
 app.include_router(tasks_file_router)
 app.include_router(events_router)
 app.include_router(metrics_router)
+app.include_router(orchestrator_router)
 
 
 # ─── Health check ───

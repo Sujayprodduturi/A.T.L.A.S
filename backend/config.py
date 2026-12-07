@@ -54,6 +54,33 @@ WAKE_WORD_MODEL: Path = Path(os.getenv(
 PROJECT_ROOT: Path = _project_root
 BUDGET_DIR: Path = _project_root / ".budget"
 CREDENTIALS_DIR: Path = _project_root / ".credentials"
+ORCHESTRATOR_DIR: Path = _project_root / ".orchestrator"
+ORCHESTRATOR_DB: Path = Path(os.getenv(
+    "ORCHESTRATOR_DB",
+    str(ORCHESTRATOR_DIR / "jobs.db"),
+))
+
+# ─── T3 Code Orchestration ───
+T3_CLI_PATH: str = os.getenv(
+    "T3_CLI_PATH",
+    str(Path.home() / ".t3" / "bin" / "t3.cmd"),
+)
+T3_DEFAULT_PROVIDER: str = os.getenv("T3_DEFAULT_PROVIDER", "antigravity")
+T3_DEFAULT_MODEL: str = os.getenv("T3_DEFAULT_MODEL", "gemini-4-neon")
+CONTENT_EVAL_BRIEFS_PATH: Path = Path(os.getenv(
+    "CONTENT_EVAL_BRIEFS_PATH",
+    r"C:\Content\memory\evals\latest-briefs.json",
+))
+WORKER_OUTPUT_SCHEMA_PATH: Path = Path(os.getenv(
+    "WORKER_OUTPUT_SCHEMA_PATH",
+    r"C:\Content\plans\worker-output-schema.json",
+))
+T3_PROJECTS: dict[str, str] = {
+    "content": "cfdd13dc-0f69-4958-aaa8-227967cb77d3",
+    "atlas": "ca61be65-e868-42bf-be45-cfc5db456593",
+    "copilot": "fb8556ff-0aef-418f-804b-c626b4c61e83",
+    "agent-stack": "mcp:c9b087c9-b75e-4e98-acca-683a0af7d3b6",
+}
 
 # Writable vault paths (POST /vault/write whitelist)
 VAULT_WRITABLE_PATHS: list[str] = [

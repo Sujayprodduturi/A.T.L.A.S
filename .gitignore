@@ -38,6 +38,9 @@ backend/*.bin
 # Budget tracking (contains personal usage data)
 .budget/
 
+# Orchestrator SQLite job ledger
+.orchestrator/
+
 # Logs
 *.log
 logs/

@@ -22,11 +22,13 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 # ─── State ───
 _task: Optional[asyncio.Task] = None
+_orch_task: Optional[asyncio.Task] = None
 _ws_manager = None  # Set by start() — avoids circular import
 
 # Check interval in seconds
 CHECK_INTERVAL = 300   # 5 minutes — gmail/calendar
 INTEL_INTERVAL = 900   # 15 minutes — intel scan
+ORCH_POLL_INTERVAL = 60  # 60 seconds — T3 orchestrator crash-recovery & morning dispatch
 _last_intel: float = 0.0
 
 # Track what we've already surfaced to avoid duplicates
@@ -40,7 +42,7 @@ async def start(ws_manager):
     Args:
         ws_manager: WebSocket connection manager with a broadcast(data) method.
     """
-    global _task, _ws_manager
+    global _task, _orch_task, _ws_manager
     _ws_manager = ws_manager
 
     if _task and not _task.done():
@@ -48,20 +50,43 @@ async def start(ws_manager):
         return
 
     _task = asyncio.create_task(_loop())
-    logger.info("Proactive scheduler started (interval=%ds)", CHECK_INTERVAL)
+    _orch_task = asyncio.create_task(_orchestrator_loop())
+    logger.info(
+        "Proactive scheduler started (interval=%ds, orch_poll=%ds)",
+        CHECK_INTERVAL,
+        ORCH_POLL_INTERVAL,
+    )
 
 
 async def stop():
     """Stop the scheduler."""
-    global _task
-    if _task and not _task.done():
-        _task.cancel()
-        try:
-            await _task
-        except asyncio.CancelledError:
-            pass
+    global _task, _orch_task
+    for t in (_task, _orch_task):
+        if t and not t.done():
+            t.cancel()
+            try:
+                await t
+            except asyncio.CancelledError:
+                pass
     _task = None
+    _orch_task = None
     logger.info("Proactive scheduler stopped")
+
+
+async def _orchestrator_loop():
+    """60-second loop for T3 orchestrator crash-recovery polling."""
+    await asyncio.sleep(15)
+    while True:
+        try:
+            from services import orchestrator
+            reconciled = await orchestrator.poll_active_jobs()
+            if reconciled:
+                logger.info("Orchestrator recovery polled %d job(s)", reconciled)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("Orchestrator recovery poll error: %s", exc)
+        await asyncio.sleep(ORCH_POLL_INTERVAL)
 
 
 async def _loop():
@@ -100,6 +125,9 @@ async def _loop():
 
 async def _check_gmail():
     """Check for new unread emails and push interrupts."""
+    from services.google_auth import is_authenticated
+    if not await asyncio.to_thread(is_authenticated):
+        raise RuntimeError("Google OAuth token expired or missing")
     from services.gmail_client import list_unread
 
     unreads = await list_unread(max_results=10)
@@ -140,6 +168,9 @@ async def _check_gmail():
 
 async def _check_calendar():
     """Check for events starting in the next hour and push reminders."""
+    from services.google_auth import is_authenticated
+    if not await asyncio.to_thread(is_authenticated):
+        raise RuntimeError("Google OAuth token expired or missing")
     from services.calendar_client import get_today_events
 
     events = await get_today_events()
