@@ -74,7 +74,7 @@ async def stop():
 
 
 async def _orchestrator_loop():
-    """60-second loop for T3 orchestrator crash-recovery polling."""
+    """60-second loop for T3 orchestrator crash-recovery polling and 08:00 IST / 11:30 JST morning dispatch."""
     await asyncio.sleep(15)
     while True:
         try:
@@ -82,6 +82,13 @@ async def _orchestrator_loop():
             reconciled = await orchestrator.poll_active_jobs()
             if reconciled:
                 logger.info("Orchestrator recovery polled %d job(s)", reconciled)
+
+            # Morning Dispatch Hook at >= 08:00 IST / 11:30 JST (locked to once per date in SQLite)
+            now_ist = datetime.now(IST)
+            if now_ist.hour >= 8:
+                res = await orchestrator.run_morning_dispatch(force=False)
+                if not res.get("skipped") and res.get("dispatched_count", 0) > 0:
+                    logger.info("Morning dispatch launched %d job(s)", res["dispatched_count"])
         except asyncio.CancelledError:
             raise
         except Exception as exc:

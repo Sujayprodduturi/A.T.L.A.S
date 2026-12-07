@@ -302,6 +302,43 @@ class OrchestratorPhase2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(final["state"], orchestrator.STATE_AWAITING_SUJAY)
         self.assertEqual(final["qa_verdict"], "NEEDS_INPUT")
 
+    async def test_morning_dispatch_reads_briefs_and_locks_once_per_day(self) -> None:
+        """(f) Morning dispatch spawns non-skipped briefs once per IST date and respects SQLite lock."""
+        briefs_file = Path(self._tmpdir.name) / "latest-briefs.json"
+        briefs_file.write_text(
+            json.dumps({
+                "twist_mechanics": {"title": "Daily TM Short", "prompt": "Produce Twist Mechanics Short"},
+                "mic_respawn": [{"title": "MCOC Slot 1", "prompt": "Produce MCOC funded clip"}],
+                "grain": {"skip": True, "reason": "Off-day"},
+            }),
+            encoding="utf-8",
+        )
+        mock_start = AsyncMock(return_value={
+            "thread_id": "thread-morning-1",
+            "link": "",
+            "status": "completed",
+            "exit_code": 0,
+            "output": _sample_output(channel="twist-mechanics"),
+            "reply": "Done",
+            "stderr": "",
+        })
+        mock_llm = AsyncMock(return_value={
+            "text": json.dumps({"verdict": "PASS", "notes": "OK", "revision_instructions": ""})
+        })
+        with patch.object(orchestrator.t3_bridge, "start_thread", mock_start), \
+             patch.object(orchestrator.t3_bridge, "send_message", AsyncMock()), \
+             patch("services.llm.complete", mock_llm):
+            first = await orchestrator.run_morning_dispatch(briefs_path=briefs_file, force=False)
+            second = await orchestrator.run_morning_dispatch(briefs_path=briefs_file, force=False)
+            await self._drain_watchers()
+
+        self.assertTrue(first["ok"])
+        self.assertFalse(first["skipped"])
+        self.assertEqual(first["dispatched_count"], 2)  # twist_mechanics + mic_respawn; grain skipped
+        self.assertTrue(second["ok"])
+        self.assertTrue(second["skipped"])
+        self.assertEqual(second["reason"], "already_dispatched_today")
+
 
 if __name__ == "__main__":
     unittest.main()

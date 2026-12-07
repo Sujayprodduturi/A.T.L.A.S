@@ -787,7 +787,84 @@ a:hover { color: var(--cy-soft); }
 .bb-system .ok-row span { font: 500 16px var(--sans); color: var(--tx-hi); }
 .bb-system .sub { font: 400 9px var(--mono); color: rgba(207,230,245,.4); letter-spacing: .1em; }
 
+/* ═══ ACTIVE SESSIONS & APPROVALS (ORCHESTRATOR HUD) ═══ */
+.orch-banner {
+  display: flex; align-items: center; gap: 9px;
+  margin: 0 0 10px 0; padding: 8px 12px;
+  border: 1px solid rgba(255,181,71,.38);
+  border-radius: 3px;
+  background: linear-gradient(90deg, rgba(255,181,71,.12), rgba(79,209,255,.06));
+  cursor: pointer;
+  font: 500 10.5px var(--mono); letter-spacing: .08em;
+  color: var(--am);
+}
+.orch-banner[hidden] { display: none; }
+.orch-banner .ob-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--am); box-shadow: 0 0 8px var(--am);
+  animation: breathe 1.8s ease-in-out infinite;
+}
+.orch-banner .ob-txt { flex: 1; }
+.orch-banner .ob-go { color: var(--cy); font-size: 10px; }
+
+.orch-badges {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin-bottom: 5px;
+}
+.orch-badge {
+  font: 600 9.5px var(--mono); letter-spacing: .08em;
+  padding: 2px 6px; border-radius: 2px;
+  border: 1px solid rgba(79,209,255,.35);
+  color: var(--cy); background: rgba(79,209,255,.09);
+  text-transform: uppercase;
+}
+.orch-badge.ch-twist-mechanics { border-color: rgba(79,209,255,.5); color: #7fe0ff; }
+.orch-badge.ch-mic-respawn { border-color: rgba(63,217,138,.45); color: #3fd98a; background: rgba(63,217,138,.09); }
+.orch-badge.ch-grain { border-color: rgba(255,181,71,.5); color: #ffb547; background: rgba(255,181,71,.1); }
+
+.orch-pill {
+  font: 500 9px var(--mono); letter-spacing: .08em;
+  padding: 2px 6px; border-radius: 2px; text-transform: uppercase;
+  border: 1px solid rgba(207,230,245,.2); color: var(--tx);
+}
+.orch-pill.st-awaiting_sujay { border-color: rgba(255,181,71,.6); color: var(--am); background: rgba(255,181,71,.14); }
+.orch-pill.st-running, .orch-pill.st-inspecting, .orch-pill.st-dispatched_to_publish {
+  border-color: rgba(79,209,255,.5); color: var(--cy); background: rgba(79,209,255,.12);
+}
+.orch-pill.st-scheduled_or_published, .orch-pill.st-completed {
+  border-color: rgba(63,217,138,.5); color: var(--gr); background: rgba(63,217,138,.12);
+}
+.orch-pill.st-failed, .orch-pill.st-cancelled {
+  border-color: rgba(255,95,109,.5); color: #ff7a85; background: rgba(255,95,109,.12);
+}
+
+.orch-submeta {
+  font: 400 10px var(--mono); color: rgba(207,230,245,.62);
+  margin: 4px 0 6px; display: flex; flex-wrap: wrap; gap: 10px;
+}
+.orch-links {
+  display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px;
+  font: 400 10px var(--mono);
+}
+.orch-links a {
+  color: var(--cy-soft); text-decoration: none; border-bottom: 1px dotted rgba(79,209,255,.4);
+}
+.orch-links a:hover { color: var(--tx-hi); }
+
+.cbtn.green {
+  border-color: rgba(63,217,138,.55) !important;
+  color: var(--gr) !important;
+  background: rgba(63,217,138,.12) !important;
+}
+.cbtn.green:hover { background: rgba(63,217,138,.22) !important; }
+.cbtn.danger {
+  border-color: rgba(255,95,109,.45) !important;
+  color: #ff8c96 !important;
+}
+.cbtn.danger:hover { background: rgba(255,95,109,.16) !important; }
+
 /* ═══ SLEEP MODE ═══ */
+
 #hud.sleep-mode .topbar,
 #hud.sleep-mode .body-grid > .col:first-child,
 #hud.sleep-mode .right-col,

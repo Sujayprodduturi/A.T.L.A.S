@@ -34,6 +34,7 @@ const state = {
   processing: false,
   activeTab: "all",
   items: [],                      // unified interrupt cards
+  orchJobs: [],                   // T3 orchestrator sessions & approvals
   agents: {},                     // registry snapshot
   unreadCount: 0,
   eventsToday: 0,
@@ -68,6 +69,7 @@ document.addEventListener("DOMContentLoaded", () => {
   loadTimeline();     setInterval(loadTimeline, 300000);
   loadVault();        setInterval(loadVault, 60000);
   loadInterrupts();   setInterval(loadInterrupts, 300000);
+  loadOrchestratorJobs(); setInterval(loadOrchestratorJobs, 20000);
   connectWS();
 
   // Global stop from Electron (Ctrl+Shift+X)
@@ -1230,19 +1232,71 @@ function renderCards() {
   const list = document.getElementById("card-list");
   const tab = state.activeTab;
 
+  // Update Active Sessions & Approvals banner + STUDIO tab count
+  const orchJobs = state.orchJobs || [];
+  const orchAwaiting = orchJobs.filter(j => j.state === "awaiting_sujay");
+  const orchActive = orchJobs.filter(j => ["queued", "running", "inspecting", "dispatched_to_publish"].includes(j.state));
+  const orchTabBadge = document.getElementById("tabc-orch");
+  if (orchTabBadge) orchTabBadge.textContent = orchAwaiting.length + orchActive.length;
+
+  const banner = document.getElementById("orch-banner");
+  const bannerTxt = document.getElementById("orch-banner-txt");
+  if (banner && bannerTxt) {
+    if ((orchAwaiting.length > 0 || orchActive.length > 0) && tab !== "orch") {
+      banner.hidden = false;
+      bannerTxt.textContent =
+        `${orchAwaiting.length} AWAITING APPROVAL · ${orchActive.length} RUNNING`;
+    } else {
+      banner.hidden = true;
+    }
+  }
+
+  if (tab === "orch") {
+    if (!orchJobs.length) {
+      list.innerHTML = `<div class="empty-note">No T3 sessions dispatched yet. Say "Make today's Twist Mechanics Short" or dispatch via API.</div>`;
+    } else {
+      const awaitingHtml = orchAwaiting.length
+        ? `<div class="card-section-label">AWAITING YOUR APPROVAL (${orchAwaiting.length})</div>` + orchAwaiting.map(renderOrchestratorCardHTML).join("")
+        : "";
+      const activeHtml = orchActive.length
+        ? `<div class="card-section-label">ACTIVE SESSIONS (${orchActive.length})</div>` + orchActive.map(renderOrchestratorCardHTML).join("")
+        : "";
+      const rest = orchJobs.filter(j => !orchAwaiting.includes(j) && !orchActive.includes(j));
+      const restHtml = rest.length
+        ? `<div class="card-section-label">RECENT (${rest.length})</div>` + rest.map(renderOrchestratorCardHTML).join("")
+        : "";
+      list.innerHTML = awaitingHtml + activeHtml + restHtml;
+    }
+    const pending = state.items.filter(i => !i.done && !i.snoozed);
+    const urgent = pending.filter(i => i.urgent).length + orchAwaiting.length;
+    document.getElementById("pn-count").innerHTML =
+      `<b>${pending.length + orchAwaiting.length}</b> · ${urgent} URGENT`;
+    ["all", "task", "email", "news", "event"].forEach(k => {
+      const n = k === "all" ? pending.length : pending.filter(i => i.kind === k).length;
+      document.getElementById(`tabc-${k}`).textContent = n;
+    });
+    return;
+  }
+
   const visible = state.items
     .filter(i => !i.snoozed)
     .filter(i => tab === "all" || i.kind === tab)
     .sort((a, b) => (b.urgent && !b.done) - (a.urgent && !a.done));
 
-  if (!visible.length) {
+  let prefixHtml = "";
+  if (tab === "all" && orchAwaiting.length) {
+    prefixHtml = `<div class="card-section-label">APPROVALS NEEDED (${orchAwaiting.length})</div>` +
+      orchAwaiting.map(renderOrchestratorCardHTML).join("");
+  }
+
+  if (!visible.length && !prefixHtml) {
     list.innerHTML = `<div class="empty-note">Nothing here right now, sir.</div>`;
   } else if (tab === "news" || (tab === "all" && visible.some(i => i.kind === "news"))) {
     // Group news items: competitor intel first, then industry
     const nonNews = visible.filter(i => i.kind !== "news");
     const compNews = visible.filter(i => i.kind === "news" && i.data?.competitor);
     const indNews = visible.filter(i => i.kind === "news" && !i.data?.competitor);
-    let html = nonNews.map(renderCardHTML).join("");
+    let html = prefixHtml + nonNews.map(renderCardHTML).join("");
     if (compNews.length) {
       html += `<div class="card-section-label">COMPETITOR INTEL</div>`;
       html += compNews.map(renderCardHTML).join("");
@@ -1253,14 +1307,14 @@ function renderCards() {
     }
     list.innerHTML = html;
   } else {
-    list.innerHTML = visible.map(renderCardHTML).join("");
+    list.innerHTML = prefixHtml + visible.map(renderCardHTML).join("");
   }
 
   // counts
   const pending = state.items.filter(i => !i.done && !i.snoozed);
-  const urgent = pending.filter(i => i.urgent).length;
+  const urgent = pending.filter(i => i.urgent).length + orchAwaiting.length;
   document.getElementById("pn-count").innerHTML =
-    `<b>${pending.length}</b> · ${urgent} URGENT`;
+    `<b>${pending.length + orchAwaiting.length}</b> · ${urgent} URGENT`;
   ["all", "task", "email", "news", "event"].forEach(k => {
     const n = k === "all" ? pending.length : pending.filter(i => i.kind === k).length;
     document.getElementById(`tabc-${k}`).textContent = n;
@@ -1778,6 +1832,8 @@ function connectWS() {
           }, 60_000);
         } else if (msg.event === "task_added") {
           loadTasks();
+        } else if (["job_updated", "approval_needed", "job_completed"].includes(msg.event)) {
+          loadOrchestratorJobs();
         }
       } catch (_) {}
     };
@@ -1888,4 +1944,130 @@ function escapeHtml(str) {
 
 function escapeAttr(str) {
   return String(str).replace(/'/g, "\\'").replace(/"/g, "&quot;");
+}
+
+// ═══════════════════════════════════════════════════════════
+// ACTIVE SESSIONS & APPROVALS (ORCHESTRATOR HUD)
+// ═══════════════════════════════════════════════════════════
+
+let _reviseTargetJobId = null;
+
+async function loadOrchestratorJobs() {
+  try {
+    const r = await fetch(`${API}/orchestrator/jobs?limit=30`);
+    if (!r.ok) return;
+    const data = await r.json();
+    state.orchJobs = data.jobs || [];
+    renderCards();
+  } catch (err) {
+    console.debug("Orchestrator jobs load failed:", err);
+  }
+}
+
+function renderOrchestratorCardHTML(job) {
+  const wf = job.workflow || "custom";
+  const wo = job.worker_output || {};
+  const verdict = wo.video_reviewer_verdict || job.qa_verdict || "—";
+  const summary = wo.summary || job.qa_notes || job.error || (job.last_reply ? job.last_reply.slice(0, 140) : "");
+  const isAwaiting = job.state === "awaiting_sujay";
+  const isActive = ["queued", "running", "inspecting", "dispatched_to_publish"].includes(job.state);
+
+  const links = [];
+  if (wo.preview_url) {
+    links.push(`<a href="${escapeAttr(wo.preview_url)}" target="_blank" rel="noopener">PREVIEW ↗</a>`);
+  }
+  if (job.thread_link) {
+    links.push(`<a href="${escapeAttr(job.thread_link)}" target="_blank" rel="noopener">T3 THREAD ↗</a>`);
+  }
+  if (Array.isArray(wo.artifact_paths) && wo.artifact_paths.length) {
+    const firstPath = wo.artifact_paths[0];
+    const fileUrl = "file:///" + String(firstPath).replace(/\\/g, "/");
+    const baseName = String(firstPath).split(/[\\/]/).pop();
+    links.push(`<a href="${escapeAttr(fileUrl)}" title="${escapeAttr(firstPath)}">RENDER: ${escapeHtml(baseName)}</a>`);
+  }
+
+  const btns = [];
+  if (isAwaiting) {
+    btns.push(`<button class="cbtn green" onclick="approveOrchJob('${escapeAttr(job.id)}')">APPROVE &amp; SCHEDULE</button>`);
+    btns.push(`<button class="cbtn amber" onclick="openReviseModal('${escapeAttr(job.id)}', '${escapeAttr(job.title)}')">REQUEST CHANGES</button>`);
+  }
+  if (isAwaiting || isActive) {
+    btns.push(`<button class="cbtn danger" onclick="cancelOrchJob('${escapeAttr(job.id)}')">CANCEL</button>`);
+  }
+
+  return `<div class="card orch-card ${isAwaiting ? "urgent" : ""}">
+    <div class="bar"></div>
+    <div class="card-row">
+      <div class="card-main" style="width:100%">
+        <div class="orch-badges">
+          <span class="orch-badge ch-${escapeAttr(wf)}">${escapeHtml(wf.replace("-", " "))}</span>
+          <span class="orch-pill st-${escapeAttr(job.state)}">${escapeHtml(job.state.replace(/_/g, " "))}</span>
+          <span class="when" style="margin-left:auto">${escapeHtml(relativeWhen(job.updated_at))}</span>
+        </div>
+        <div class="title">${escapeHtml(job.title)}</div>
+        <div class="orch-submeta">
+          <span>ID: ${escapeHtml(job.id)}</span>
+          <span>REV ${job.revision_count}/${job.max_revisions}</span>
+          <span>QA: ${escapeHtml(verdict)}</span>
+          ${wo.proposed_publish_at_ist ? `<span>SLOT: ${escapeHtml(wo.proposed_publish_at_ist)}</span>` : ""}
+        </div>
+        ${summary ? `<div class="meta">${escapeHtml(summary)}</div>` : ""}
+        ${links.length ? `<div class="orch-links">${links.join("")}</div>` : ""}
+        ${btns.length ? `<div class="card-btns">${btns.join("")}</div>` : ""}
+      </div>
+    </div>
+  </div>`;
+}
+
+async function approveOrchJob(jobId) {
+  try {
+    const r = await fetch(`${API}/orchestrator/jobs/${encodeURIComponent(jobId)}/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ note: "Approved from ATLAS HUD" }),
+    });
+    if (r.ok) await loadOrchestratorJobs();
+  } catch (err) { console.error("Approve failed:", err); }
+}
+
+function openReviseModal(jobId, title) {
+  _reviseTargetJobId = jobId;
+  const modal = document.getElementById("revise-modal");
+  const head = document.getElementById("rm-head-title");
+  const inp = document.getElementById("rm-feedback");
+  if (head) head.textContent = `REQUEST CHANGES · ${title.slice(0, 36)}`;
+  if (inp) inp.value = "";
+  if (modal) modal.classList.add("on");
+  setTimeout(() => inp?.focus(), 50);
+}
+
+function closeReviseModal() {
+  _reviseTargetJobId = null;
+  document.getElementById("revise-modal")?.classList.remove("on");
+}
+
+async function submitReviseModal() {
+  const feedback = (document.getElementById("rm-feedback")?.value || "").trim();
+  if (!_reviseTargetJobId || !feedback) return;
+  const jid = _reviseTargetJobId;
+  closeReviseModal();
+  try {
+    const r = await fetch(`${API}/orchestrator/jobs/${encodeURIComponent(jid)}/revise`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ feedback }),
+    });
+    if (r.ok) await loadOrchestratorJobs();
+  } catch (err) { console.error("Revise failed:", err); }
+}
+
+async function cancelOrchJob(jobId) {
+  try {
+    const r = await fetch(`${API}/orchestrator/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: "Cancelled from ATLAS HUD" }),
+    });
+    if (r.ok) await loadOrchestratorJobs();
+  } catch (err) { console.error("Cancel failed:", err); }
 }

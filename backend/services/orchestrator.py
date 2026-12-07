@@ -1082,3 +1082,118 @@ async def _default_qa_supervisor(job: dict[str, Any], result: dict[str, Any]) ->
         f"{qa.get('notes', '')} | {gate_reason}".strip(" |"),
     )
 
+
+# ═══════════════════════════════════════════════════════════
+# PHASE 3 — MORNING DISPATCH HOOK (08:00 IST / 11:30 JST)
+# ═══════════════════════════════════════════════════════════
+
+
+def _has_dispatched_for_date(date_str: str) -> bool:
+    init_db()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT dispatch_date FROM dispatch_locks WHERE dispatch_date = ?",
+            (date_str,),
+        ).fetchone()
+        return row is not None
+
+
+def _record_dispatch_lock(date_str: str, source: str, job_ids: list[str]) -> None:
+    init_db()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO dispatch_locks (dispatch_date, source, dispatched_at, job_ids_json)
+            VALUES (?, ?, ?, ?)
+            """,
+            (date_str, source, _now_iso(), json.dumps(job_ids)),
+        )
+
+
+def _brief_to_prompt(channel: str, entry: Any) -> Optional[tuple[str, str]]:
+    """Convert a brief entry from latest-briefs.json into (title, prompt), or None if skipped."""
+    if not entry:
+        return None
+    if isinstance(entry, str):
+        if entry.strip().lower() in {"skip", "none", "off"}:
+            return None
+        return (f"[Morning Brief] {channel}", entry.strip())
+    if isinstance(entry, dict):
+        if entry.get("skip") is True or str(entry.get("action", "")).lower() == "skip":
+            return None
+        title = entry.get("title") or f"[Morning Brief] {channel}"
+        prompt = entry.get("prompt") or entry.get("brief") or json.dumps(entry, ensure_ascii=False, indent=2)
+        return (str(title)[:80], str(prompt))
+    return None
+
+
+async def run_morning_dispatch(
+    *,
+    briefs_path: Optional[Path] = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Read `latest-briefs.json` and dispatch today's queued Content Studio threads (max once/day)."""
+    today_ist = datetime.now(IST).strftime("%Y-%m-%d")
+    if not force and _has_dispatched_for_date(today_ist):
+        return {"ok": True, "skipped": True, "reason": "already_dispatched_today", "date": today_ist}
+
+    path = briefs_path or CONTENT_EVAL_BRIEFS_PATH
+    if not path.exists():
+        return {"ok": True, "skipped": True, "reason": "briefs_file_missing", "path": str(path)}
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        logger.warning("Failed to read %s: %s", path, exc)
+        return {"ok": False, "error": f"Invalid JSON in {path}: {exc}"}
+
+    dispatched_jobs: list[dict[str, Any]] = []
+
+    # Twist Mechanics (1 daily Short)
+    tm = _brief_to_prompt("twist-mechanics", data.get("twist_mechanics"))
+    if tm:
+        job = await dispatch_job(
+            project="content",
+            workflow="twist-mechanics",
+            title=tm[0],
+            message=tm[1],
+        )
+        dispatched_jobs.append(job)
+
+    # Mic Respawn (N funded slots + optional 1 organic test)
+    mr_raw = data.get("mic_respawn")
+    mr_entries = mr_raw if isinstance(mr_raw, list) else ([mr_raw] if mr_raw else [])
+    for entry in mr_entries:
+        mr = _brief_to_prompt("mic-respawn", entry)
+        if mr:
+            job = await dispatch_job(
+                project="content",
+                workflow="mic-respawn",
+                title=mr[0],
+                message=mr[1],
+            )
+            dispatched_jobs.append(job)
+
+    # GRAIN (2-3 flagship editorial2d/flat2d Reels/week ONLY; skip on off-days)
+    gr = _brief_to_prompt("grain", data.get("grain"))
+    if gr:
+        job = await dispatch_job(
+            project="content",
+            workflow="grain",
+            title=gr[0],
+            message=gr[1],
+        )
+        dispatched_jobs.append(job)
+
+    job_ids = [j["id"] for j in dispatched_jobs]
+    _record_dispatch_lock(today_ist, str(path), job_ids)
+    logger.info("Morning dispatch (%s) spawned %d job(s): %s", today_ist, len(job_ids), job_ids)
+    return {
+        "ok": True,
+        "skipped": False,
+        "date": today_ist,
+        "dispatched_count": len(job_ids),
+        "job_ids": job_ids,
+    }
+
+

@@ -141,3 +141,9 @@ async def orchestrator_callback(req: CallbackRequest):
     if not res.get("ok"):
         raise HTTPException(status_code=404, detail=res.get("error", "Job not found"))
     return res
+
+
+@router.post("/morning-dispatch")
+async def trigger_morning_dispatch(force: bool = Query(default=False)):
+    """Manually trigger the 08:00 IST / 11:30 JST morning dispatch from latest-briefs.json."""
+    return await orchestrator.run_morning_dispatch(force=force)

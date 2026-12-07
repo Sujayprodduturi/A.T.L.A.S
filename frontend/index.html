@@ -370,10 +370,17 @@
 
       <div class="tabs">
         <button class="tab active" data-tab="all" onclick="switchTab('all')">ALL <small id="tabc-all">0</small></button>
+        <button class="tab" data-tab="orch" onclick="switchTab('orch')">STUDIO <small id="tabc-orch">0</small></button>
         <button class="tab" data-tab="task" onclick="switchTab('task')">TASKS <small id="tabc-task">0</small></button>
         <button class="tab" data-tab="email" onclick="switchTab('email')">EMAIL <small id="tabc-email">0</small></button>
         <button class="tab" data-tab="news" onclick="switchTab('news')">NEWS <small id="tabc-news">0</small></button>
         <button class="tab" data-tab="event" onclick="switchTab('event')">EVENTS <small id="tabc-event">0</small></button>
+      </div>
+
+      <div class="orch-banner" id="orch-banner" hidden onclick="switchTab('orch')">
+        <span class="ob-dot"></span>
+        <span class="ob-txt" id="orch-banner-txt">ACTIVE SESSIONS &amp; APPROVALS</span>
+        <span class="ob-go">OPEN →</span>
       </div>
 
       <div class="card-list" id="card-list"></div>
@@ -476,6 +483,24 @@
       <div class="tm-foot">
         <button class="tm-cancel" onclick="closeTaskModal()">CANCEL</button>
         <button class="tm-save" onclick="saveTaskModal()">SAVE TO TASKS.MD</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Revise-job modal (Electron disables window.prompt) -->
+  <div id="revise-modal" class="task-modal">
+    <div class="tm-box">
+      <div class="tm-head">
+        <span id="rm-head-title">REQUEST CHANGES</span>
+        <button class="tm-close" onclick="closeReviseModal()">✕</button>
+      </div>
+      <div class="tm-row">
+        <label>Revision instructions for the T3 worker</label>
+        <input id="rm-feedback" type="text" placeholder="e.g. Tighten hook to < 1.8s, lift captions 80px" autocomplete="off">
+      </div>
+      <div class="tm-foot">
+        <button class="tm-cancel" onclick="closeReviseModal()">CANCEL</button>
+        <button class="tm-save" onclick="submitReviseModal()">SEND REVISION</button>
       </div>
     </div>
   </div>
