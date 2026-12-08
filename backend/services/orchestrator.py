@@ -952,7 +952,6 @@ async def _run_sonnet_qa(
             system=system_prompt,
             route="qa_supervisor",
             max_tokens=512,
-            temperature=0.0,
         )
         raw_text = (resp.get("text") or "").strip()
         if "```" in raw_text:
