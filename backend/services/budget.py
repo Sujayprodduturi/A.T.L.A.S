@@ -21,6 +21,7 @@ logger = logging.getLogger("atlas.budget")
 _PRICING: dict[str, tuple[float, float, float, float]] = {
     "claude-sonnet-5":              (3.00, 15.00, 3.75, 0.30),
     "claude-haiku-4-5-20251001":    (1.00,  5.00, 1.25, 0.10),
+    "claude-opus-5-5":              (15.0, 75.00, 18.75, 1.50),
     "claude-opus-4-5":              (15.0, 75.00, 18.75, 1.50),
 }
 

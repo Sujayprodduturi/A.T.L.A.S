@@ -164,6 +164,10 @@ function killBackend() {
 }
 
 // ── App lifecycle ──
+if (process.platform === "win32") {
+  app.setAppUserModelId("com.atlas.assistant");
+}
+
 app.whenReady().then(async () => {
   // Start backend
   startBackend();

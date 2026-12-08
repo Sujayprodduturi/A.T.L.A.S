@@ -166,16 +166,21 @@ async def stream_job_media(job_id: str, index: int = Query(default=0, ge=0, le=1
 
     wo = job.get("worker_output") or {}
     artifacts = wo.get("artifact_paths") or []
-    media_files = [
-        Path(str(p))
-        for p in artifacts
-        if Path(str(p)).suffix.lower() in {".mp4", ".mov", ".webm", ".png", ".jpg", ".jpeg"}
-    ]
+    # Prioritize playable videos first, then images
+    video_exts = {".mp4", ".mov", ".webm"}
+    image_exts = {".png", ".jpg", ".jpeg"}
+    video_files = [Path(str(p)) for p in artifacts if Path(str(p)).suffix.lower() in video_exts]
+    image_files = [Path(str(p)) for p in artifacts if Path(str(p)).suffix.lower() in image_exts]
+    media_files = video_files + image_files
     if not media_files or index >= len(media_files):
         raise HTTPException(status_code=404, detail="No playable media artifact on this job")
 
     target = media_files[index].resolve()
-    allowed_roots = (Path(r"C:\Content").resolve(), config.PROJECT_ROOT.resolve())
+    allowed_roots = (
+        Path(r"C:\Content").resolve(),
+        Path(r"C:\AI").resolve(),
+        config.PROJECT_ROOT.resolve(),
+    )
     if not any(str(target).lower().startswith(str(root).lower()) for root in allowed_roots):
         raise HTTPException(status_code=403, detail="Artifact path outside allowed studio roots")
     if not target.exists() or not target.is_file():

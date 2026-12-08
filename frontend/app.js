@@ -1977,13 +1977,30 @@ function escapeAttr(str) {
 // ═══════════════════════════════════════════════════════════
 
 let _reviseTargetJobId = null;
+const _notifiedAwaitingIds = new Set();
+let _orchInitialLoadDone = false;
 
 async function loadOrchestratorJobs() {
   try {
     const r = await fetch(`${API}/orchestrator/jobs?limit=30`);
     if (!r.ok) return;
     const data = await r.json();
-    state.orchJobs = data.jobs || [];
+    const jobs = data.jobs || [];
+    state.orchJobs = jobs;
+
+    // Fire a Windows desktop toast for any newly appearing awaiting_sujay job
+    for (const j of jobs) {
+      if (j.state === "awaiting_sujay" && !_notifiedAwaitingIds.has(j.id)) {
+        _notifiedAwaitingIds.add(j.id);
+        if (_orchInitialLoadDone) {
+          notifyDesktop(
+            `ATLAS · Review Needed (${(j.workflow || "STUDIO").toUpperCase()})`,
+            `${j.title} — click to open in STUDIO tab.`
+          );
+        }
+      }
+    }
+    _orchInitialLoadDone = true;
     renderCards();
   } catch (err) {
     console.debug("Orchestrator jobs load failed:", err);

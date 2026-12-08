@@ -11,6 +11,7 @@ load_dotenv(_project_root / ".env")
 # ─── Anthropic API ───
 ANTHROPIC_API_KEY: str = os.getenv("ANTHROPIC_API_KEY", "")
 ANTHROPIC_MODEL_REASONING: str = os.getenv("ANTHROPIC_MODEL_REASONING", "claude-sonnet-5")
+ANTHROPIC_MODEL_REVIEWER: str = os.getenv("ANTHROPIC_MODEL_REVIEWER", "claude-opus-5-5")
 ANTHROPIC_MODEL_FAST: str = os.getenv("ANTHROPIC_MODEL_FAST", "claude-haiku-4-5-20251001")
 
 # ─── Budget ───

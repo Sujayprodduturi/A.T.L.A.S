@@ -100,8 +100,8 @@ class OrchestratorPhase2Tests(unittest.IsolatedAsyncioTestCase):
             "stderr": "",
         })
         mock_llm = AsyncMock(side_effect=[
-            {"text": json.dumps({"verdict": "REVISE", "notes": "Pauses too high", "revision_instructions": "Re-run make_voice.py --max-pause 0.08."})},
-            {"text": json.dumps({"verdict": "PASS", "notes": "Density rules met.", "revision_instructions": ""})},
+            {"text": json.dumps({"verdict": "REVISE", "needs_sujay_review": False, "notes": "Pauses too high", "revision_instructions": "Re-run make_voice.py --max-pause 0.08."})},
+            {"text": json.dumps({"verdict": "PASS", "needs_sujay_review": True, "notes": "Density rules met; show final Short to Sujay before publish.", "revision_instructions": ""})},
         ])
 
         with patch.object(orchestrator.t3_bridge, "start_thread", mock_start), \
@@ -223,29 +223,29 @@ class OrchestratorPhase2Tests(unittest.IsolatedAsyncioTestCase):
         final = orchestrator.get_job(job["id"])
         assert final is not None
         self.assertEqual(mock_send.await_count, 1)
-        self.assertIn("ATLAS Auto-Schedule Gate: APPROVED", mock_send.await_args.kwargs["message"])
+        self.assertIn("ATLAS Opus 5.5 Gate: APPROVED", mock_send.await_args.kwargs["message"])
         self.assertEqual(final["state"], orchestrator.STATE_SCHEDULED_OR_PUBLISHED)
         self.assertEqual(final["qa_verdict"], "AUTO_SCHEDULE")
         self.assertTrue(any(e["event"] == "job_completed" for e in self.ws.events))
 
     async def test_grain_and_copyright_flags_always_escalate(self) -> None:
-        """(d) Twist Mechanics, GRAIN, and copyright-flagged clips ALWAYS escalate to awaiting_sujay."""
-        # 1. GRAIN PASS -> still escalates
-        grain_out = _sample_output(
+        """(d) Intermediate storyboard auto-advances on Opus PASS; needs_sujay_review and copyright flags escalate."""
+        # 1. GRAIN storyboard PASS + Opus approves -> auto_advance
+        grain_sb = _sample_output(
             channel="grain",
-            copyright_status="clean",
-            recommended_action="auto_schedule",  # even if worker mistakenly says auto_schedule
+            workflow_stage="storyboard",
+            copyright_status="not_applicable",
         )
-        decision, _ = orchestrator.evaluate_publish_gate({"workflow": "grain"}, grain_out)
-        self.assertEqual(decision, "escalate_to_sujay")
+        decision, _ = orchestrator.evaluate_publish_gate({"workflow": "grain"}, grain_sb, qa_needs_sujay=False)
+        self.assertEqual(decision, "auto_advance")
 
-        # 2. Twist Mechanics PASS -> still escalates
+        # 2. Twist Mechanics final render where Opus requests Sujay review -> escalate_to_sujay
         tm_out = _sample_output(
             channel="twist-mechanics",
+            workflow_stage="render_ready",
             copyright_status="clean",
-            recommended_action="auto_schedule",
         )
-        decision, _ = orchestrator.evaluate_publish_gate({"workflow": "twist-mechanics"}, tm_out)
+        decision, _ = orchestrator.evaluate_publish_gate({"workflow": "twist-mechanics"}, tm_out, qa_needs_sujay=True)
         self.assertEqual(decision, "escalate_to_sujay")
 
         # 3. Mic Respawn copyright flagged -> escalates immediately without calling send_message
@@ -326,7 +326,7 @@ class OrchestratorPhase2Tests(unittest.IsolatedAsyncioTestCase):
             "text": json.dumps({"verdict": "PASS", "notes": "OK", "revision_instructions": ""})
         })
         with patch.object(orchestrator.t3_bridge, "start_thread", mock_start), \
-             patch.object(orchestrator.t3_bridge, "send_message", AsyncMock()), \
+             patch.object(orchestrator.t3_bridge, "send_message", AsyncMock(return_value={"status": "completed", "exit_code": 0, "reply": "Scheduled", "output": _sample_output(channel="twist-mechanics", workflow_stage="scheduled")})), \
              patch("services.llm.complete", mock_llm):
             first = await orchestrator.run_morning_dispatch(briefs_path=briefs_file, force=False)
             second = await orchestrator.run_morning_dispatch(briefs_path=briefs_file, force=False)
@@ -373,7 +373,7 @@ class OrchestratorPhase2Tests(unittest.IsolatedAsyncioTestCase):
             "text": json.dumps({"verdict": "PASS", "notes": "OK", "revision_instructions": ""})
         })
         with patch.object(orchestrator.t3_bridge, "start_thread", mock_start), \
-             patch.object(orchestrator.t3_bridge, "send_message", AsyncMock()), \
+             patch.object(orchestrator.t3_bridge, "send_message", AsyncMock(return_value={"status": "completed", "exit_code": 0, "reply": "Scheduled", "output": _sample_output(channel="twist-mechanics", workflow_stage="scheduled")})), \
              patch("services.llm.complete", mock_llm):
             res = await orchestrator.run_morning_dispatch(briefs_path=briefs_file, force=True)
             await self._drain_watchers()

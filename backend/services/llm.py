@@ -37,7 +37,7 @@ _MODEL_MAP: dict[str, str] = {
     "file_summary": config.ANTHROPIC_MODEL_REASONING,
     "event_brief": config.ANTHROPIC_MODEL_REASONING,
     "draft_reply": config.ANTHROPIC_MODEL_REASONING,
-    "qa_supervisor": config.ANTHROPIC_MODEL_REASONING,
+    "qa_supervisor": config.ANTHROPIC_MODEL_REVIEWER,
 }
 
 # ─── Singleton client ───

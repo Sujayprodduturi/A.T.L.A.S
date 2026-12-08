@@ -811,6 +811,11 @@ a:hover { color: var(--cy-soft); }
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
   margin-bottom: 5px;
 }
+.orch-badges .when {
+  font: 400 9.5px var(--mono);
+  letter-spacing: .08em;
+  color: rgba(207,230,245,.52);
+}
 .orch-badge {
   font: 600 9.5px var(--mono); letter-spacing: .08em;
   padding: 2px 6px; border-radius: 2px;

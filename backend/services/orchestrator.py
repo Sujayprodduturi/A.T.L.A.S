@@ -864,20 +864,29 @@ def validate_worker_output(worker_output: Optional[dict[str, Any]]) -> list[str]
     return []
 
 
-def evaluate_publish_gate(job: dict[str, Any], worker_output: dict[str, Any]) -> tuple[str, str]:
-    """Apply the Tiered Publish Gate rules deterministically.
+INTERMEDIATE_STAGES = {"script", "storyboard", "frames"}
+
+
+def evaluate_publish_gate(
+    job: dict[str, Any],
+    worker_output: dict[str, Any],
+    *,
+    qa_needs_sujay: bool = False,
+) -> tuple[str, str]:
+    """Apply the autonomous Opus 5.5 Publish Gate rules.
 
     Returns:
-        ("auto_schedule", reason) ONLY for routine clean funded Mic Respawn clips.
-        ("escalate_to_sujay", reason) for Twist Mechanics, GRAIN, any copyright/risk flag,
-        new campaign first clip, or unverified budget.
+        ("auto_advance", reason) for clean intermediate production stages (script/storyboard/frames),
+            including routine RunPod GPU spend.
+        ("auto_schedule", reason) for clean final renders where Opus 5.5 QA approves without
+            requiring Sujay's final sign-off.
+        ("escalate_to_sujay", reason) when Opus 5.5 requests Sujay see the final upload before
+            publishing, or on copyright flags, blocked stage, failed reviewer, or unverified budget.
     """
     channel = (worker_output.get("channel") or job.get("workflow") or "").strip().lower()
     verdict = (worker_output.get("video_reviewer_verdict") or "").strip().upper()
     budget_ok = bool(worker_output.get("campaign_budget_verified", False))
     copyright_status = (worker_output.get("copyright_status") or "").strip().lower()
-    risk_flags = worker_output.get("risk_flags") or []
-    rec_action = (worker_output.get("recommended_action") or "").strip().lower()
     stage = (worker_output.get("workflow_stage") or "").strip().lower()
 
     if verdict != "PASS":
@@ -886,23 +895,34 @@ def evaluate_publish_gate(job: dict[str, Any], worker_output: dict[str, Any]) ->
         return ("escalate_to_sujay", "Worker reported workflow_stage=blocked")
     if copyright_status == "flagged":
         return ("escalate_to_sujay", "Copyright / Content ID flagged")
-    if risk_flags:
-        return ("escalate_to_sujay", f"Risk flags present: {', '.join(str(f) for f in risk_flags)}")
-    if rec_action == "escalate_to_sujay":
-        return ("escalate_to_sujay", "Worker explicitly recommended escalate_to_sujay")
-    if channel in {"twist-mechanics", "grain"}:
+    if channel == "mic-respawn" and not budget_ok:
+        return ("escalate_to_sujay", "Mic Respawn campaign_budget_verified is False")
+
+    # Intermediate production stages (script / storyboard / frames) auto-advance on QA PASS
+    if stage in INTERMEDIATE_STAGES:
+        if qa_needs_sujay:
+            return ("escalate_to_sujay", f"Opus 5.5 QA flagged {stage} for Sujay review.")
         return (
-            "escalate_to_sujay",
-            f"{channel} requires Sujay approval under the Tiered Publish Gate (first 10 consecutive passes).",
+            "auto_advance",
+            f"Opus 5.5 QA + independent reviewer PASSED {channel} {stage}; auto-advancing to next gate (routine RunPod spend approved).",
         )
+
+    # Final upload / render_ready stage
+    if qa_needs_sujay:
+        return ("escalate_to_sujay", f"Opus 5.5 QA requested Sujay review of final {channel} upload before publishing.")
+
     if channel == "mic-respawn":
-        if not budget_ok:
-            return ("escalate_to_sujay", "Mic Respawn campaign_budget_verified is False")
         if copyright_status != "clean":
             return ("escalate_to_sujay", f"Mic Respawn copyright_status is {copyright_status!r} (must be 'clean')")
         return (
             "auto_schedule",
-            "Routine Mic Respawn funded clip passed reviewer, live budget > $0, copyright clean, zero risk flags.",
+            "Routine Mic Respawn funded clip passed reviewer + Opus 5.5 QA, live budget > $0, copyright clean.",
+        )
+
+    if channel in {"twist-mechanics", "grain"}:
+        return (
+            "auto_schedule",
+            f"Opus 5.5 QA + 5-stage independent reviewer PASSED {channel} final render; auto-scheduling.",
         )
 
     return ("escalate_to_sujay", f"Default human gate for channel={channel!r}")
@@ -913,7 +933,7 @@ async def _run_sonnet_qa(
     worker_output: Optional[dict[str, Any]],
     reply_text: str,
 ) -> dict[str, Any]:
-    """Ask Sonnet 5 (`route='qa_supervisor'`) to inspect worker output against channel rules.
+    """Ask Opus 5.5 (`route='qa_supervisor'`) to review worker output and decide approve/revise/escalate.
 
     All token usage is logged via `services.budget.tracker` inside `llm.complete`.
     Falls back deterministically if the LLM call errors.
@@ -921,16 +941,26 @@ async def _run_sonnet_qa(
     from services import llm
 
     system_prompt = (
-        "You are ATLAS's QA Supervisor (Sonnet 5). Inspect a Content Studio T3 worker's "
-        "structured output against channel standards:\n"
+        "You are ATLAS's Chief QA Reviewer running on Claude Opus 5.5. You have autonomous authority "
+        "to review Content Studio T3 worker deliverables and either APPROVE them directly (including "
+        "intermediate gates like storyboard -> keyframes -> Gate 4 RunPod LTX-2.5 spend, and clean "
+        "final renders), send concrete REVISE instructions, or ESCALATE to Sujay.\n\n"
+        "Channel standards:\n"
         "- twist-mechanics: 2026-12-05 density rules (pauses <= 6%, near-still <= 6%, hero head 25-40%, "
         "visual rival-loses payoff, zero summary epilogue), 5-stage video-reviewer PASS.\n"
         "- mic-respawn: live remaining campaign budget > $0 verified BEFORE rendering, >= 1% engagement "
         "debate/opinion trigger + pinned comment, copyright clean, video-reviewer PASS.\n"
         "- grain: studio-grade editorial2d / flat2d ONLY (ZERO paper-craft, claymation, ink-wash), "
         "5-stage video-reviewer PASS.\n\n"
+        "Decision rules:\n"
+        "- APPROVE (needs_sujay_review=false) when independent video-reviewer PASSED, no copyright flag, "
+        "and quality meets the bar (even for routine RunPod GPU spend or intermediate storyboard gates).\n"
+        "- REVISE when there is a fixable quality/pacing/rule gap.\n"
+        "- Set needs_sujay_review=true (or verdict=ESCALATE) ONLY if it's a final upload you think Sujay "
+        "should inspect before going public, or if there is a genuine creative/brand/copyright risk.\n\n"
         "Respond with ONLY a JSON object (no markdown fences):\n"
         '{"verdict": "PASS" | "REVISE" | "ESCALATE", '
+        '"needs_sujay_review": false, '
         '"notes": "<1-2 concise plain-English sentences>", '
         '"revision_instructions": "<concrete fix instructions if REVISE, else empty string>"}'
     )
@@ -941,7 +971,7 @@ async def _run_sonnet_qa(
             "revision_count": job["revision_count"],
             "max_revisions": job["max_revisions"],
             "worker_output": worker_output,
-            "reply_excerpt": (reply_text or "")[:1500],
+            "reply_excerpt": (reply_text or "")[:1800],
         },
         ensure_ascii=False,
     )
@@ -961,24 +991,29 @@ async def _run_sonnet_qa(
             raw_text = raw_text.strip()
         parsed = json.loads(raw_text)
         verdict = str(parsed.get("verdict", "ESCALATE")).upper()
+        if verdict == "APPROVE":
+            verdict = "PASS"
         if verdict not in {"PASS", "REVISE", "ESCALATE"}:
             verdict = "ESCALATE"
         return {
             "verdict": verdict,
+            "needs_sujay_review": bool(parsed.get("needs_sujay_review", False)),
             "notes": str(parsed.get("notes", "")),
             "revision_instructions": str(parsed.get("revision_instructions", "")),
         }
     except Exception as exc:
-        logger.warning("Sonnet QA supervisor fallback for %s: %s", job["id"], exc)
+        logger.warning("Opus QA supervisor fallback for %s: %s", job["id"], exc)
         if not worker_output:
             return {
                 "verdict": "REVISE",
+                "needs_sujay_review": False,
                 "notes": "Missing structured worker JSON output.",
                 "revision_instructions": "Return valid JSON matching C:\\Content\\plans\\worker-output-schema.json.",
             }
         if str(worker_output.get("video_reviewer_verdict", "")).upper() != "PASS":
             return {
                 "verdict": "REVISE",
+                "needs_sujay_review": False,
                 "notes": "video_reviewer_verdict did not PASS.",
                 "revision_instructions": (
                     f"Fix all video-reviewer issues noted in summary: {worker_output.get('summary', '')}"
@@ -986,6 +1021,7 @@ async def _run_sonnet_qa(
             }
         return {
             "verdict": "PASS",
+            "needs_sujay_review": False,
             "notes": "Deterministic fallback PASS (reviewer PASS).",
             "revision_instructions": "",
         }
@@ -1123,14 +1159,42 @@ async def _default_qa_supervisor(job: dict[str, Any], result: dict[str, Any]) ->
     if qa["verdict"] == "ESCALATE":
         return await _escalate_job(job_id, "ESCALATE", qa.get("notes") or "QA Supervisor escalated for Sujay review.")
 
-    # 5. QA passed -> apply deterministic Tiered Publish Gate
-    gate_decision, gate_reason = evaluate_publish_gate(job, worker_out)
+    # 5. QA passed -> apply Opus 5.5 Autonomous Gate
+    gate_decision, gate_reason = evaluate_publish_gate(
+        job,
+        worker_out,
+        qa_needs_sujay=bool(qa.get("needs_sujay_review", False)),
+    )
+    if gate_decision == "auto_advance":
+        order = (
+            f"[ATLAS Opus 5.5 QA: APPROVED — Auto-Advance] {gate_reason}\n"
+            f"Opus 5.5 notes: {qa.get('notes', '')}\n"
+            "Proceed directly to the next production gate (including routine RunPod GPU spend if needed), "
+            "run independent video-reviewer verification on the next deliverable, and submit updated ContentWorkerOutput JSON."
+        )
+        updated = update_job(
+            job_id,
+            state=STATE_RUNNING,
+            qa_verdict="OPUS_APPROVED_STAGE",
+            qa_notes=f"{qa.get('notes', '')} | {gate_reason}".strip(" |"),
+            event_type="auto_advance_dispatched",
+            event_detail=gate_reason,
+        )
+        assert updated is not None
+        await _broadcast("job_updated", updated)
+        task = asyncio.create_task(
+            _send_and_watch_job(job_id, order, is_publish_order=False),
+            name=f"atlas-orch-autoadv-{job_id}",
+        )
+        _register_watcher(job_id, task)
+        return updated
+
     if gate_decision == "auto_schedule":
         slot = worker_out.get("proposed_publish_at_ist") or "18:30-23:30 IST / 22:00-03:00 JST (or 03:00-05:30 IST / 06:30-09:00 JST)"
         order = (
-            f"[ATLAS Auto-Schedule Gate: APPROVED] {gate_reason}\n"
-            f"Proceed to schedule/publish in the approved window ({slot}), submit to Content Rewards, "
-            "post + pin the engagement opinion comment, log live URLs in uploads.md & channel.md, "
+            f"[ATLAS Opus 5.5 Gate: APPROVED] {gate_reason}\n"
+            f"Proceed to schedule/publish in the approved window ({slot}), "
+            "post + pin the engagement opinion comment, log live URLs in channel logs, "
             "and return updated JSON."
         )
         updated = update_job(
