@@ -24,11 +24,15 @@ from config import T3_CLI_PATH
 logger = logging.getLogger("atlas.t3_bridge")
 
 DEFAULT_TIMEOUT_SECONDS = 60.0
-DEFAULT_WAIT_TIMEOUT_SECONDS = 1800.0  # 30 minutes for long production runs
+DEFAULT_WAIT_TIMEOUT_SECONDS = 7200.0  # 2 hours for heavy multi-stage video renders
 
 
 class T3BridgeError(RuntimeError):
     """Raised when the T3 CLI invocation fails unexpectedly."""
+
+
+class T3BridgeTimeoutError(T3BridgeError):
+    """Raised when a `--wait` subprocess exceeds its timeout (thread may still be running)."""
 
 
 def _build_cmd(args: list[str], cli_path: Optional[str] = None) -> list[str]:
@@ -103,7 +107,7 @@ async def _run_cli(
             await proc.communicate()
         except Exception:
             pass
-        raise T3BridgeError(f"T3 CLI timed out after {timeout:.0f}s: {' '.join(args[:3])}") from exc
+        raise T3BridgeTimeoutError(f"T3 CLI timed out after {timeout:.0f}s: {' '.join(args[:3])}") from exc
 
     stdout_text = stdout_bytes.decode("utf-8", errors="replace")
     stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()

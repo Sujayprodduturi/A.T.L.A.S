@@ -438,6 +438,17 @@ async def _run_and_watch_job(
             output_schema_path=schema_path,
             wait=True,
         )
+    except t3_bridge.T3BridgeTimeoutError as exc:
+        logger.warning("Job %s --wait timed out; handing off to 60s poller: %s", job_id, exc)
+        handover = update_job(
+            job_id,
+            state=STATE_RUNNING,
+            event_type="wait_timeout_handover",
+            event_detail=f"{exc} — 60s recovery poller will track completion",
+        )
+        if handover:
+            await _broadcast("job_updated", handover)
+        return
     except Exception as exc:
         logger.exception("Job %s failed to start/wait", job_id)
         failed_job = update_job(
@@ -484,6 +495,17 @@ async def _send_and_watch_job(
             output_schema_path=schema_path,
             wait=True,
         )
+    except t3_bridge.T3BridgeTimeoutError as exc:
+        logger.warning("Job %s follow-up --wait timed out; handing off to 60s poller: %s", job_id, exc)
+        handover = update_job(
+            job_id,
+            state=next_state,
+            event_type="wait_timeout_handover",
+            event_detail=f"{exc} — 60s recovery poller will track completion",
+        )
+        if handover:
+            await _broadcast("job_updated", handover)
+        return
     except Exception as exc:
         logger.exception("Job %s follow-up turn failed", job_id)
         failed_job = update_job(
@@ -970,6 +992,46 @@ async def _run_sonnet_qa(
         }
 
 
+async def _extract_worker_output_from_reply(
+    job: dict[str, Any],
+    reply_text: str,
+) -> Optional[dict[str, Any]]:
+    """Use Haiku 4.5 to parse structured `ContentWorkerOutput` from a recovered thread reply."""
+    from services import llm
+
+    system_prompt = (
+        "Extract a structured ContentWorkerOutput JSON object from a Content Studio worker's final reply.\n"
+        "Respond with ONLY valid JSON (no markdown fences) containing ALL 12 required keys:\n"
+        "channel ('twist-mechanics'|'mic-respawn'|'grain'), "
+        "workflow_stage ('script'|'storyboard'|'frames'|'render_ready'|'scheduled'|'published'|'blocked'), "
+        "title (string), artifact_paths (string[] — extract any full Windows paths or .mp4/.png/.jpg filenames mentioned), "
+        "preview_url (string), video_reviewer_verdict ('PASS'|'FAIL'), "
+        "campaign_budget_verified (boolean), copyright_status ('clean'|'flagged'|'pending'|'not_applicable'), "
+        "risk_flags (string[]), recommended_action ('auto_schedule'|'escalate_to_sujay'|'revise'), "
+        "proposed_publish_at_ist (string), summary (string, 2-3 plain-English sentences)."
+    )
+    try:
+        resp = await llm.complete(
+            messages=[{"role": "user", "content": f"Workflow: {job['workflow']}\nTitle: {job['title']}\n\nWorker reply:\n{reply_text[:4000]}"}],
+            system=system_prompt,
+            route="intent_classifier",
+            max_tokens=700,
+            temperature=0.0,
+        )
+        raw = (resp.get("text") or "").strip()
+        if "```" in raw:
+            raw = raw.split("```", 2)[1]
+            if raw.lstrip().startswith("json"):
+                raw = raw.lstrip()[4:]
+            raw = raw.strip()
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict) and not validate_worker_output(parsed):
+            return parsed
+    except Exception as exc:
+        logger.debug("Reply structured extraction failed for %s: %s", job["id"], exc)
+    return None
+
+
 async def _escalate_job(job_id: str, verdict: str, notes: str) -> dict[str, Any]:
     escalated = update_job(
         job_id,
@@ -997,8 +1059,16 @@ async def _default_qa_supervisor(job: dict[str, Any], result: dict[str, Any]) ->
     rev_count = int(job.get("revision_count", 0))
     max_revs = int(job.get("max_revisions", 3))
 
-    # 1. Validate schema presence
+    # 1. Validate schema presence (if recovered via `t3 thread show`, reply markdown is
+    # present even though `show` omits `t3_submit_output`; extract structured fields via LLM)
     schema_errors = validate_worker_output(worker_out)
+    if schema_errors and reply_text and len(reply_text.strip()) > 80:
+        extracted = await _extract_worker_output_from_reply(job, reply_text)
+        if extracted:
+            worker_out = extracted
+            update_job(job_id, worker_output=worker_out, event_type="recovered_output_parsed", event_detail="Parsed structured output from thread reply")
+            schema_errors = validate_worker_output(worker_out)
+
     if schema_errors:
         if rev_count < max_revs and job.get("thread_id"):
             feedback = " ".join(schema_errors) + " Please return the complete JSON payload."
