@@ -17,4 +17,6 @@ contextBridge.exposeInMainWorld("atlas", {
   requestFocus: () => ipcRenderer.send("atlas:focus-request"),
   // Open a web-search source in the user's default browser (not in-app)
   openExternal: (url) => ipcRenderer.send("atlas:open-external", url),
+  // Show a native desktop toast notification (click focuses ATLAS)
+  notify: (title, body) => ipcRenderer.send("atlas:notify", { title, body }),
 });

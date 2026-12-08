@@ -4,6 +4,7 @@ Uses Google API Python client to read, draft, and send emails.
 All operations use Sujay's authenticated Google account.
 """
 
+import asyncio
 import base64
 import html
 import logging
@@ -12,7 +13,7 @@ from typing import Optional
 
 from googleapiclient.discovery import build
 
-from services.google_auth import get_credentials
+from services.google_auth import get_credentials, is_authenticated
 
 
 def _clean_snippet(snippet: str) -> str:
@@ -29,14 +30,16 @@ _service = None
 
 def _get_service():
     global _service
+    if not is_authenticated():
+        _service = None
+        raise RuntimeError("Google OAuth token expired or missing — re-auth required")
     if _service is None:
         creds = get_credentials()
-        _service = build("gmail", "v1", credentials=creds)
+        _service = build("gmail", "v1", credentials=creds, cache_discovery=False)
     return _service
 
 
-async def list_unread(max_results: int = 20) -> list[dict]:
-    """Fetch unread messages from Primary inbox + LinkedIn Social, last 3 days."""
+def _list_unread_sync(max_results: int = 20) -> list[dict]:
     service = _get_service()
     results = service.users().messages().list(
         userId="me",
@@ -67,8 +70,12 @@ async def list_unread(max_results: int = 20) -> list[dict]:
     return threads
 
 
-async def get_thread(thread_id: str) -> dict:
-    """Fetch full thread content."""
+async def list_unread(max_results: int = 20) -> list[dict]:
+    """Fetch unread messages from Primary inbox + LinkedIn Social, last 3 days (non-blocking)."""
+    return await asyncio.wait_for(asyncio.to_thread(_list_unread_sync, max_results), timeout=20.0)
+
+
+def _get_thread_sync(thread_id: str) -> dict:
     service = _get_service()
     thread = service.users().threads().get(
         userId="me",
@@ -94,8 +101,12 @@ async def get_thread(thread_id: str) -> dict:
     return {"threadId": thread_id, "messages": messages}
 
 
-async def create_draft(to: str, subject: str, body: str) -> dict:
-    """Create a draft email."""
+async def get_thread(thread_id: str) -> dict:
+    """Fetch full thread content (non-blocking)."""
+    return await asyncio.wait_for(asyncio.to_thread(_get_thread_sync, thread_id), timeout=20.0)
+
+
+def _create_draft_sync(to: str, subject: str, body: str) -> dict:
     service = _get_service()
     message = MIMEText(body)
     message["to"] = to
@@ -111,8 +122,12 @@ async def create_draft(to: str, subject: str, body: str) -> dict:
     return {"draftId": draft["id"], "to": to, "subject": subject}
 
 
-async def send_email(to: str, subject: str, body: str) -> dict:
-    """Send an email directly."""
+async def create_draft(to: str, subject: str, body: str) -> dict:
+    """Create a draft email (non-blocking)."""
+    return await asyncio.wait_for(asyncio.to_thread(_create_draft_sync, to, subject, body), timeout=20.0)
+
+
+def _send_email_sync(to: str, subject: str, body: str) -> dict:
     service = _get_service()
     message = MIMEText(body)
     message["to"] = to
@@ -128,8 +143,12 @@ async def send_email(to: str, subject: str, body: str) -> dict:
     return {"messageId": sent["id"], "to": to, "subject": subject}
 
 
-async def mark_read(message_id: str) -> bool:
-    """Mark a message as read."""
+async def send_email(to: str, subject: str, body: str) -> dict:
+    """Send an email directly (non-blocking)."""
+    return await asyncio.wait_for(asyncio.to_thread(_send_email_sync, to, subject, body), timeout=20.0)
+
+
+def _mark_read_sync(message_id: str) -> bool:
     service = _get_service()
     service.users().messages().modify(
         userId="me",
@@ -138,6 +157,11 @@ async def mark_read(message_id: str) -> bool:
     ).execute()
     logger.info("Marked read: %s", message_id)
     return True
+
+
+async def mark_read(message_id: str) -> bool:
+    """Mark a message as read (non-blocking)."""
+    return await asyncio.wait_for(asyncio.to_thread(_mark_read_sync, message_id), timeout=20.0)
 
 
 def _extract_body(payload: dict) -> str:

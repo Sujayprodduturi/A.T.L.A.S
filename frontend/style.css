@@ -863,6 +863,90 @@ a:hover { color: var(--cy-soft); }
 }
 .cbtn.danger:hover { background: rgba(255,95,109,.16) !important; }
 
+/* ═══ LEFT COLUMN — CONTENT STUDIO PULSE & NIGHTLY EVALS ═══ */
+.studio-panel {
+  flex: 1 1 auto;
+  display: flex; flex-direction: column;
+  min-height: 0;
+}
+.studio-cards {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 9px;
+}
+.st-card {
+  border: 1px solid rgba(79,209,255,.18);
+  border-radius: 3px;
+  background: rgba(6,16,28,.65);
+  padding: 10px 11px;
+}
+.st-card.ch-twist-mechanics { border-left: 2px solid var(--cy); }
+.st-card.ch-mic-respawn { border-left: 2px solid var(--gr); }
+.st-card.ch-grain { border-left: 2px solid var(--am); }
+.st-card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 5px;
+}
+.st-card-name {
+  font: 600 12px var(--sans); color: var(--tx-hi); letter-spacing: .04em;
+}
+.st-stat-row {
+  display: flex; flex-wrap: wrap; gap: 10px;
+  font: 400 10px var(--mono); color: rgba(207,230,245,.72);
+  margin-bottom: 5px;
+}
+.st-stat-row b { color: var(--cy-soft); font-weight: 500; }
+.st-brief {
+  font: 400 11px/1.35 var(--sans); color: rgba(207,230,245,.82);
+  margin-bottom: 6px;
+}
+.st-camps {
+  display: flex; flex-direction: column; gap: 3px;
+  font: 400 9.5px var(--mono); color: rgba(63,217,138,.88);
+  margin-bottom: 6px;
+}
+.studio-core {
+  border-top: 1px solid rgba(79,209,255,.14);
+  padding: 10px 12px;
+  background: rgba(4,12,22,.72);
+}
+.studio-core-actions {
+  display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap;
+}
+.tg-pill {
+  font: 500 9px var(--mono); letter-spacing: .08em;
+  padding: 3px 7px; border-radius: 2px;
+  border: 1px solid rgba(79,209,255,.28); color: rgba(207,230,245,.7);
+  margin-right: auto;
+}
+.tg-pill.on { border-color: rgba(63,217,138,.55); color: var(--gr); background: rgba(63,217,138,.1); }
+
+/* ═══ INLINE VIDEO REVIEW MODAL ═══ */
+.vm-box {
+  width: 520px !important;
+  max-width: 92vw;
+}
+.vm-stage {
+  background: #000;
+  border: 1px solid rgba(79,209,255,.22);
+  border-radius: 3px;
+  overflow: hidden;
+  display: flex; justify-content: center; align-items: center;
+  max-height: 540px;
+  margin-bottom: 10px;
+}
+.vm-stage video {
+  max-width: 100%;
+  max-height: 540px;
+  display: block;
+}
+.vm-meta {
+  font: 400 11.5px/1.45 var(--sans);
+  color: rgba(207,230,245,.82);
+  margin-bottom: 12px;
+}
+
 /* ═══ SLEEP MODE ═══ */
 
 #hud.sleep-mode .topbar,

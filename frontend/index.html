@@ -66,165 +66,44 @@
   <!-- ============ BODY GRID ============ -->
   <div class="body-grid">
 
-    <!-- ======== LEFT: TOPOLOGY + VAULT ======== -->
+    <!-- ======== LEFT: CONTENT STUDIO PULSE + NIGHTLY EVALS ======== -->
     <div class="col">
-      <div class="panel topo-panel">
+      <div class="panel studio-panel" id="studio-pulse-panel">
         <div class="panel-h">
-          <span class="t">AGENT TOPOLOGY · LIVE</span>
-          <span class="r" id="topo-count">— ONLINE · — THINKING</span>
+          <span class="t">CONTENT STUDIO · LIVE PULSE</span>
+          <span class="r" id="studio-updated">SYNCING…</span>
         </div>
 
-        <div class="topo-canvas">
-          <svg class="topo-svg" viewBox="0 0 320 556" preserveAspectRatio="none">
-            <defs>
-              <linearGradient id="flow-amb" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0" stop-color="#ffb547" stop-opacity="0"/>
-                <stop offset=".5" stop-color="#ffb547" stop-opacity="1"/>
-                <stop offset="1" stop-color="#ffb547" stop-opacity="0"/>
-              </linearGradient>
-            </defs>
-            <!-- L3 → L2 -->
-            <path d="M 52 88 L 52 170" stroke="rgba(79,209,255,.55)" stroke-width="1" fill="none"/>
-            <path id="af-mail" class="amber-flow" d="M 52 88 L 52 170" stroke="url(#flow-amb)" stroke-width="1.8" stroke-dasharray="6 40" fill="none"/>
-            <path d="M 160 88 L 160 170" stroke="rgba(79,209,255,.55)" stroke-width="1" fill="none"/>
-            <path d="M 268 88 L 268 170" stroke="rgba(79,209,255,.55)" stroke-width="1" fill="none"/>
-            <path d="M 52 88 C 52 130, 160 130, 160 170" stroke="rgba(79,209,255,.32)" stroke-width=".9" fill="none"/>
-            <path d="M 268 88 C 268 138, 52 138, 52 170" stroke="rgba(79,209,255,.32)" stroke-width=".9" fill="none"/>
-            <path id="af-news" class="amber-flow" d="M 268 88 C 268 138, 52 138, 52 170" stroke="url(#flow-amb)" stroke-width="1.6" stroke-dasharray="6 40" fill="none"/>
-            <!-- L2 → L1 -->
-            <path d="M 52 235 C 52 290, 68 300, 68 346" stroke="rgba(79,209,255,.4)" stroke-width="1" fill="none"/>
-            <path id="af-intel" class="amber-flow" d="M 52 235 C 52 290, 68 300, 68 346" stroke="#ffb547" stroke-width="1" stroke-dasharray="4 4" fill="none"/>
-            <path d="M 160 235 L 160 346" stroke="rgba(79,209,255,.55)" stroke-width="1" fill="none"/>
-            <path d="M 268 235 C 268 290, 252 300, 252 346" stroke="rgba(79,209,255,.4)" stroke-width="1" fill="none"/>
-            <path id="af-brief" class="amber-flow" d="M 268 235 C 268 290, 252 300, 252 346" stroke="#ffb547" stroke-width="1" stroke-dasharray="4 4" fill="none"/>
-            <!-- L1 → L0 -->
-            <path d="M 68 424 C 68 448, 52 448, 52 472" stroke="rgba(79,209,255,.5)" stroke-width="1" fill="none"/>
-            <path d="M 160 424 L 160 472" stroke="rgba(79,209,255,.5)" stroke-width="1" fill="none"/>
-            <path d="M 252 424 C 252 448, 268 448, 268 472" stroke="rgba(79,209,255,.5)" stroke-width="1" fill="none"/>
-          </svg>
-
-          <span class="topo-lbl" style="top:12px">L3 · SENSORS</span>
-          <div class="topo-guide" style="top:22px"></div>
-          <span class="topo-lbl" style="top:154px">L2 · COGNITION</span>
-          <div class="topo-guide" style="top:164px"></div>
-          <span class="topo-lbl" style="top:312px">L1 · CORE</span>
-          <div class="topo-guide" style="top:322px"></div>
-          <span class="topo-lbl" style="top:456px">L0 · ACTUATORS</span>
-          <div class="topo-guide" style="top:466px"></div>
-
-          <!-- L3 SENSORS -->
-          <div class="topo-row" style="top:28px">
-            <div class="tn" id="tn-mail" data-node="mail">
-              <span class="ico">✉</span><div class="nm">Mail</div>
-              <div class="d1">—</div>
-              <div class="d2">—</div>
-              <div class="prog"><i></i></div>
-              <span class="badge"></span>
-            </div>
-            <div class="tn" id="tn-cal" data-node="cal">
-              <span class="ico">◫</span><div class="nm">Calendar</div>
-              <div class="d1">—</div>
-              <div class="d2">—</div>
-              <div class="prog"><i></i></div>
-              <span class="badge"></span>
-            </div>
-            <div class="tn" id="tn-news" data-node="news">
-              <span class="ico">◉</span><div class="nm">News · Web</div>
-              <div class="d1">—</div>
-              <div class="d2">poll · 15m</div>
-              <div class="prog"><i></i></div>
-              <span class="badge"></span>
-            </div>
-          </div>
-
-          <!-- L2 COGNITION -->
-          <div class="topo-row" style="top:170px">
-            <div class="tn" id="tn-intel" data-node="intel">
-              <span class="ico">◊</span><div class="nm">Intel</div>
-              <div class="d1">—</div>
-              <div class="d2">—</div>
-              <div class="prog"><i></i></div>
-              <span class="badge"></span>
-            </div>
-            <div class="tn" id="tn-triage" data-node="triage">
-              <span class="ico">▤</span><div class="nm">Triage</div>
-              <div class="d1">—</div>
-              <div class="d2">—</div>
-              <div class="prog"><i></i></div>
-              <span class="badge"></span>
-            </div>
-            <div class="tn" id="tn-brief" data-node="brief">
-              <span class="ico">≣</span><div class="nm">Brief</div>
-              <div class="d1">—</div>
-              <div class="d2">—</div>
-              <div class="prog"><i></i></div>
-              <span class="badge"></span>
-            </div>
-          </div>
-
-          <!-- L1 CORE -->
-          <div class="core-bar" id="tn-core" data-node="core">
-            <div class="core-head">
-              <div class="core-name"><i></i><span>ATLAS</span></div>
-              <span class="core-load" id="core-load">STANDBY</span>
-            </div>
-            <div class="core-model" id="core-model">CLAUDE · SONNET 5 + HAIKU 4.5 · API</div>
-            <div class="core-thought" id="core-thought">▸ Awaiting instructions, sir.</div>
-          </div>
-
-          <!-- L0 ACTUATORS -->
-          <div class="topo-row" style="top:472px">
-            <div class="tn" id="tn-vox" data-node="vox">
-              <span class="ico">◐</span><div class="nm">Voice</div>
-              <div class="d1">TTS · Kokoro</div>
-              <div class="d2">STT · local</div>
-              <div class="prog"><i></i></div>
-              <span class="badge" id="vox-badge"></span>
-            </div>
-            <div class="tn" id="tn-dispatch" data-node="dispatch">
-              <span class="ico">◈</span><div class="nm">Actions</div>
-              <div class="d1">router · ready</div>
-              <div class="d2">—</div>
-              <div class="prog"><i></i></div>
-              <span class="badge"></span>
-            </div>
-            <div class="tn" id="tn-library" data-node="library">
-              <span class="ico">◨</span><div class="nm">Knowledge</div>
-              <div class="d1">—</div>
-              <div class="d2">—</div>
-              <div class="prog"><i></i></div>
-              <span class="badge"></span>
-            </div>
-          </div>
+        <div class="studio-cards" id="studio-cards">
+          <div class="empty-note">Loading live channel telemetry…</div>
         </div>
 
-        <!-- footer: legend / hover brief -->
-        <div class="topo-foot">
-          <div class="topo-legend" id="topo-legend">
-            <div class="dots">
-              <span><i class="on"></i>ONLINE</span>
-              <span><i class="th"></i>THINKING</span>
-              <span><i class="fl"></i>FLOW</span>
-            </div>
-            <div class="hint">Hover any node for its live brief · click to open the drill-down in the centre stage.</div>
+        <div class="studio-core">
+          <div class="core-head">
+            <div class="core-name"><i></i><span>ATLAS · ORCHESTRATOR</span></div>
+            <span class="core-load" id="core-load">STANDBY</span>
           </div>
-          <div class="topo-brief" id="topo-brief">
-            <div class="bt" id="brief-title">—</div>
-            <div class="bb" id="brief-body">—</div>
-            <div class="kv" id="brief-kv"></div>
+          <div class="core-model" id="core-model">T3 CLI · SONNET 5 QA · TIERED GATE</div>
+          <div class="core-thought" id="core-thought">▸ Awaiting instructions, sir.</div>
+          <div class="studio-core-actions">
+            <span class="tg-pill" id="tg-status">TELEGRAM: —</span>
+            <button class="cbtn pri" onclick="triggerMorningDispatch()">MORNING RUN</button>
+            <button class="cbtn" onclick="switchTab('orch')">STUDIO QUEUE</button>
           </div>
         </div>
       </div>
 
-      <!-- KNOWLEDGE VAULT -->
-      <div class="panel vault-panel">
+      <!-- NIGHTLY EVALS & VAULT -->
+      <div class="panel vault-panel" id="evals-panel">
         <div class="panel-h">
-          <span class="t">KNOWLEDGE VAULT</span>
-          <span class="r" id="vault-count">— ITEMS · LOCAL</span>
+          <span class="t">NIGHTLY EVALS · DREAMING</span>
+          <span class="r" id="evals-count">02:00 IST / 05:30 JST</span>
         </div>
-        <div class="vault-list" id="vault-list"></div>
+        <div class="vault-list" id="evals-list">
+          <div class="empty-note">Loading nightly eval reports…</div>
+        </div>
         <div class="vault-foot">
-          <span class="lw" id="vault-lastwrite">LAST WRITE · —</span>
+          <span class="lw" id="vault-lastwrite">EVALS · C:\Content\memory\evals</span>
           <span class="open" onclick="openVaultOverlay()">OPEN VAULT →</span>
         </div>
       </div>
@@ -501,6 +380,23 @@
       <div class="tm-foot">
         <button class="tm-cancel" onclick="closeReviseModal()">CANCEL</button>
         <button class="tm-save" onclick="submitReviseModal()">SEND REVISION</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Inline Video Review Modal -->
+  <div id="video-modal" class="task-modal">
+    <div class="tm-box vm-box">
+      <div class="tm-head">
+        <span id="vm-title">VIDEO REVIEW</span>
+        <button class="tm-close" onclick="closeVideoModal()">✕</button>
+      </div>
+      <div class="vm-stage">
+        <video id="vm-player" controls playsinline preload="metadata"></video>
+      </div>
+      <div class="vm-meta" id="vm-meta"></div>
+      <div class="tm-foot" id="vm-actions">
+        <button class="tm-cancel" onclick="closeVideoModal()">CLOSE</button>
       </div>
     </div>
   </div>

@@ -70,6 +70,7 @@ document.addEventListener("DOMContentLoaded", () => {
   loadVault();        setInterval(loadVault, 60000);
   loadInterrupts();   setInterval(loadInterrupts, 300000);
   loadOrchestratorJobs(); setInterval(loadOrchestratorJobs, 20000);
+  loadStudioPulse();  setInterval(loadStudioPulse, 60000);
   connectWS();
 
   // Global stop from Electron (Ctrl+Shift+X)
@@ -99,14 +100,22 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   document.addEventListener("keydown", (e) => {
     const modalOpen = document.getElementById("task-modal").classList.contains("on");
+    const videoOpen = document.getElementById("video-modal")?.classList.contains("on");
+    const reviseOpen = document.getElementById("revise-modal")?.classList.contains("on");
     if (e.key === "Escape") {
-      if (modalOpen) closeTaskModal();
+      if (videoOpen) closeVideoModal();
+      else if (reviseOpen) closeReviseModal();
+      else if (modalOpen) closeTaskModal();
       else if (document.getElementById("stage-overlay").classList.contains("on")) closeOverlay();
       else if (state.processing || state.speaking) stopSpeaking();
     }
     if (e.key === "Enter" && modalOpen) {
       e.preventDefault();
       saveTaskModal();
+    }
+    if (e.key === "Enter" && reviseOpen) {
+      e.preventDefault();
+      submitReviseModal();
     }
   });
 });
@@ -747,8 +756,8 @@ async function loadAgents() {
     if (!r.ok) return;
     const data = await r.json();
     state.agents = data.agents || {};
-    document.getElementById("topo-count").textContent =
-      `${data.online} ONLINE · ${data.thinking} THINKING`;
+    const tc = document.getElementById("topo-count");
+    if (tc) tc.textContent = `${data.online} ONLINE · ${data.thinking} THINKING`;
     Object.values(state.agents).forEach(applyAgentToNode);
   } catch (err) { console.error("Agents load failed:", err); }
 }
@@ -758,8 +767,9 @@ function applyAgentToNode(a) {
 
   if (a.id === "core") {
     const bar = document.getElementById("tn-core");
-    bar.classList.toggle("thinking", a.state === "thinking");
-    if (a.detail) document.getElementById("core-load").textContent = a.detail;
+    if (bar) bar.classList.toggle("thinking", a.state === "thinking");
+    const cl = document.getElementById("core-load");
+    if (a.detail && cl) cl.textContent = a.detail;
     if (a.lines && a.lines.length) setCoreThought(`▸ ${a.lines[0].replace(/^\d\d:\d\d · /, "")}`);
     return;
   }
@@ -809,10 +819,11 @@ function bindTopology() {
 
 function showBrief(id) {
   const a = state.agents[id];
-  if (!a) return;
-  state.hoverNode = id;
-  document.getElementById("topo-legend").classList.add("off");
+  const leg = document.getElementById("topo-legend");
   const brief = document.getElementById("topo-brief");
+  if (!a || !leg || !brief) return;
+  state.hoverNode = id;
+  leg.classList.add("off");
   brief.classList.add("on");
   const title = document.getElementById("brief-title");
   title.textContent = a.title;
@@ -826,8 +837,8 @@ function showBrief(id) {
 
 function hideBrief() {
   state.hoverNode = null;
-  document.getElementById("topo-legend").classList.remove("off");
-  document.getElementById("topo-brief").classList.remove("on");
+  document.getElementById("topo-legend")?.classList.remove("off");
+  document.getElementById("topo-brief")?.classList.remove("on");
 }
 
 async function openAgentDrilldown(id) {
@@ -1017,17 +1028,18 @@ async function loadVault() {
     _vaultFiles = data.files || [];
     updateConnector("vault", "up");
 
-    document.getElementById("vault-count").textContent = `${data.count} ITEMS · LOCAL`;
-    document.getElementById("vault-lastwrite").textContent =
-      `LAST WRITE · ${(data.last_write || "—").toUpperCase()}`;
-
-    document.getElementById("vault-list").innerHTML = _vaultFiles.slice(0, 4).map(f => `
-      <div class="vault-item ${f.recent ? "hot" : ""}" onclick="openVaultFile('${escapeAttr(f.name)}')">
-        <span class="fi">▤</span>
-        <span class="fn">${escapeHtml(f.name)}</span>
-        <span class="fm">${escapeHtml(f.ago)}</span>
-      </div>
-    `).join("");
+    const vc = document.getElementById("vault-count");
+    if (vc) vc.textContent = `${data.count} ITEMS · LOCAL`;
+    const vl = document.getElementById("vault-list");
+    if (vl) {
+      vl.innerHTML = _vaultFiles.slice(0, 4).map(f => `
+        <div class="vault-item ${f.recent ? "hot" : ""}" onclick="openVaultFile('${escapeAttr(f.name)}')">
+          <span class="fi">▤</span>
+          <span class="fn">${escapeHtml(f.name)}</span>
+          <span class="fm">${escapeHtml(f.ago)}</span>
+        </div>
+      `).join("");
+    }
   } catch (err) {
     updateConnector("vault", "down");
   }
@@ -1834,6 +1846,19 @@ function connectWS() {
           loadTasks();
         } else if (["job_updated", "approval_needed", "job_completed"].includes(msg.event)) {
           loadOrchestratorJobs();
+          loadStudioPulse();
+          const job = msg.data?.job;
+          if (msg.event === "approval_needed" && job) {
+            notifyDesktop(
+              `ATLAS · Review Needed (${(job.workflow || "STUDIO").toUpperCase()})`,
+              `${job.title} — ready to watch & approve in STUDIO tab.`
+            );
+          } else if (msg.event === "job_completed" && job) {
+            notifyDesktop(
+              `ATLAS · Completed (${(job.workflow || "STUDIO").toUpperCase()})`,
+              `${job.title} (${job.state.replace(/_/g, " ")})`
+            );
+          }
         }
       } catch (_) {}
     };
@@ -1987,6 +2012,11 @@ function renderOrchestratorCardHTML(job) {
   }
 
   const btns = [];
+  const hasPlayableVideo = Array.isArray(wo.artifact_paths) &&
+    wo.artifact_paths.some(p => /\.(mp4|mov|webm)$/i.test(String(p)));
+  if (hasPlayableVideo) {
+    btns.push(`<button class="cbtn pri" onclick="openVideoModal('${escapeAttr(job.id)}')">▶ WATCH VIDEO</button>`);
+  }
   if (isAwaiting) {
     btns.push(`<button class="cbtn green" onclick="approveOrchJob('${escapeAttr(job.id)}')">APPROVE &amp; SCHEDULE</button>`);
     btns.push(`<button class="cbtn amber" onclick="openReviseModal('${escapeAttr(job.id)}', '${escapeAttr(job.title)}')">REQUEST CHANGES</button>`);
@@ -2070,4 +2100,226 @@ async function cancelOrchJob(jobId) {
     });
     if (r.ok) await loadOrchestratorJobs();
   } catch (err) { console.error("Cancel failed:", err); }
+}
+
+// ── DESKTOP NOTIFICATIONS (Electron IPC + Web fallback) ──
+function notifyDesktop(title, body) {
+  try {
+    if (window.atlas?.notify) {
+      window.atlas.notify(title, body);
+      return;
+    }
+    if ("Notification" in window) {
+      if (Notification.permission === "granted") {
+        new Notification(title, { body });
+      } else if (Notification.permission !== "denied") {
+        Notification.requestPermission().then(p => {
+          if (p === "granted") new Notification(title, { body });
+        });
+      }
+    }
+  } catch (_) {}
+}
+
+// ── INLINE VIDEO REVIEW MODAL ──
+function openVideoModal(jobId) {
+  const job = (state.orchJobs || []).find(j => j.id === jobId);
+  if (!job) return;
+  const wo = job.worker_output || {};
+  const modal = document.getElementById("video-modal");
+  const player = document.getElementById("vm-player");
+  const titleEl = document.getElementById("vm-title");
+  const metaEl = document.getElementById("vm-meta");
+  const actEl = document.getElementById("vm-actions");
+
+  if (titleEl) titleEl.textContent = `${(job.workflow || "STUDIO").toUpperCase()} · ${job.title}`;
+  if (player) {
+    player.src = `${API}/orchestrator/media/${encodeURIComponent(jobId)}?t=${Date.now()}`;
+    player.load();
+  }
+  if (metaEl) {
+    const bits = [
+      `ID: ${job.id}`,
+      `QA: ${wo.video_reviewer_verdict || job.qa_verdict || "—"}`,
+      wo.proposed_publish_at_ist ? `Slot: ${wo.proposed_publish_at_ist}` : "",
+    ].filter(Boolean).join(" · ");
+    metaEl.innerHTML = `<div style="font-family:var(--mono);font-size:10px;color:var(--cy);margin-bottom:4px">${escapeHtml(bits)}</div>` +
+      escapeHtml(wo.summary || job.qa_notes || "");
+  }
+  if (actEl) {
+    const isAwaiting = job.state === "awaiting_sujay";
+    actEl.innerHTML =
+      `<button class="tm-cancel" onclick="closeVideoModal()">CLOSE</button>` +
+      (isAwaiting
+        ? `<button class="cbtn amber" onclick="closeVideoModal(); openReviseModal('${escapeAttr(job.id)}', '${escapeAttr(job.title)}')">REQUEST CHANGES</button>` +
+          `<button class="tm-save" onclick="closeVideoModal(); approveOrchJob('${escapeAttr(job.id)}')">APPROVE &amp; SCHEDULE</button>`
+        : "");
+  }
+  if (modal) modal.classList.add("on");
+}
+
+function closeVideoModal() {
+  const player = document.getElementById("vm-player");
+  if (player) {
+    player.pause();
+    player.removeAttribute("src");
+    player.load();
+  }
+  document.getElementById("video-modal")?.classList.remove("on");
+}
+
+// ── CONTENT STUDIO PULSE & NIGHTLY EVALS (LEFT COLUMN) ──
+async function loadStudioPulse() {
+  try {
+    const r = await fetch(`${API}/orchestrator/studio-pulse`);
+    if (!r.ok) return;
+    const data = await r.json();
+
+    const upd = document.getElementById("studio-updated");
+    if (upd) {
+      upd.textContent = data.target_date
+        ? `EVAL ${data.target_date}`
+        : "LIVE";
+    }
+
+    const tg = document.getElementById("tg-status");
+    if (tg) {
+      tg.textContent = data.telegram_configured ? "TELEGRAM: LIVE" : "TELEGRAM: SET .ENV";
+      tg.classList.toggle("on", !!data.telegram_configured);
+    }
+
+    const cl = document.getElementById("core-load");
+    if (cl && data.orchestrator) {
+      cl.textContent = data.orchestrator.awaiting > 0
+        ? `${data.orchestrator.awaiting} AWAITING`
+        : data.orchestrator.running > 0
+          ? `${data.orchestrator.running} RUNNING`
+          : "STANDBY";
+    }
+
+    const ch = data.channels || {};
+    const tm = ch.twist_mechanics || {};
+    const mr = ch.mic_respawn || {};
+    const gr = ch.grain || {};
+
+    const cardsEl = document.getElementById("studio-cards");
+    if (cardsEl) {
+      const campsHtml = (mr.campaigns || []).map(c =>
+        `<div>▸ ${escapeHtml(c.name)} · ${escapeHtml(c.rate)} · ${escapeHtml(c.budget)}</div>`
+      ).join("");
+
+      cardsEl.innerHTML = `
+        <div class="st-card ch-twist-mechanics">
+          <div class="st-card-head">
+            <span class="st-card-name">TWIST MECHANICS</span>
+            <button class="cbtn pri" onclick="quickDispatchChannel('twist-mechanics')">RUN SHORT</button>
+          </div>
+          <div class="st-stat-row">
+            <span>VIEWS <b>${Number(tm.views || 0).toLocaleString()}</b></span>
+            <span>VIDEOS <b>${tm.videos || 0}</b></span>
+            <span>LAST ENG <b>${tm.latest_eng || 0}%</b></span>
+          </div>
+          <div class="st-brief">Today: ${escapeHtml(tm.today_brief || "No brief loaded")}</div>
+        </div>
+
+        <div class="st-card ch-mic-respawn">
+          <div class="st-card-head">
+            <span class="st-card-name">MIC RESPAWN</span>
+            <button class="cbtn green" onclick="quickDispatchChannel('mic-respawn')">RUN CLIPS</button>
+          </div>
+          <div class="st-stat-row">
+            <span>YT VIEWS <b>${Number(mr.views || 0).toLocaleString()}</b></span>
+            <span>VIDEOS <b>${mr.videos || 0}</b></span>
+          </div>
+          ${campsHtml ? `<div class="st-camps">${campsHtml}</div>` : `<div class="st-brief">No funded campaigns loaded</div>`}
+        </div>
+
+        <div class="st-card ch-grain">
+          <div class="st-card-head">
+            <span class="st-card-name">GRAIN · @grain.animation</span>
+            <button class="cbtn amber" onclick="quickDispatchChannel('grain')">RUN REEL</button>
+          </div>
+          <div class="st-stat-row">
+            <span>STYLE <b>editorial2d / flat2d</b></span>
+          </div>
+          <div class="st-brief">Today: ${escapeHtml(gr.today_brief || "2-3 flagship Reels/wk")}</div>
+        </div>
+      `;
+    }
+
+    const evalsEl = document.getElementById("evals-list");
+    if (evalsEl) {
+      const reports = data.eval_reports || [];
+      if (!reports.length) {
+        evalsEl.innerHTML = `<div class="empty-note">No nightly eval reports yet.</div>`;
+      } else {
+        evalsEl.innerHTML = reports.map((rep, idx) => `
+          <div class="vault-item ${idx === 0 ? "hot" : ""}" onclick="openEvalReport('${escapeAttr(rep.date)}')">
+            <span class="fi">◈</span>
+            <span class="fn">Content Eval · ${escapeHtml(rep.date)}</span>
+            <span class="fm">${escapeHtml(rep.size_kb)} KB</span>
+          </div>
+        `).join("");
+      }
+    }
+  } catch (err) {
+    console.debug("Studio pulse load failed:", err);
+  }
+}
+
+async function openEvalReport(dateStr) {
+  try {
+    const r = await fetch(`${API}/orchestrator/eval-report/${encodeURIComponent(dateStr)}`);
+    if (!r.ok) return;
+    const data = await r.json();
+    openOverlay(
+      `NIGHTLY CONTENT EVAL · ${data.date}`,
+      `<pre style="white-space:pre-wrap;font-family:var(--mono);font-size:11px;line-height:1.5;color:var(--tx)">${escapeHtml(data.content || "")}</pre>`,
+      [],
+      `SOURCE · ${data.path}`
+    );
+  } catch (err) {
+    console.error("Failed to open eval report:", err);
+  }
+}
+
+async function triggerMorningDispatch() {
+  try {
+    const r = await fetch(`${API}/orchestrator/morning-dispatch?force=true`, { method: "POST" });
+    const data = await r.json();
+    await loadOrchestratorJobs();
+    await loadStudioPulse();
+    switchTab("orch");
+    setCoreThought(
+      data.dispatched_count
+        ? `▸ Morning dispatch launched ${data.dispatched_count} studio session(s).`
+        : `▸ Morning dispatch checked (${data.reason || "0 dispatched"}).`
+    );
+  } catch (err) {
+    console.error("Morning dispatch failed:", err);
+  }
+}
+
+async function quickDispatchChannel(workflow) {
+  const prompts = {
+    "twist-mechanics": "Execute today's Twist Mechanics Short brief from C:\\Content\\memory\\evals\\latest-briefs.json.",
+    "mic-respawn": "Execute today's Mic Respawn funded clip slots from C:\\Content\\memory\\evals\\latest-briefs.json after live budget verification.",
+    "grain": "Execute the next studio-grade editorial2d/flat2d GRAIN flagship Reel step from C:\\Content\\memory\\evals\\latest-briefs.json.",
+  };
+  try {
+    await fetch(`${API}/orchestrator/dispatch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        project: "content",
+        workflow,
+        message: prompts[workflow] || `Run ${workflow} production workflow.`,
+      }),
+    });
+    await loadOrchestratorJobs();
+    switchTab("orch");
+    setCoreThought(`▸ Dispatched ${workflow} production thread.`);
+  } catch (err) {
+    console.error("Quick dispatch failed:", err);
+  }
 }

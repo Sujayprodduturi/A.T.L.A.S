@@ -7,7 +7,7 @@
  * 4. On close → kills Python process
  */
 
-const { app, BrowserWindow, globalShortcut, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, globalShortcut, ipcMain, Notification, shell } = require("electron");
 const { spawn } = require("child_process");
 const path = require("path");
 const http = require("http");
@@ -199,6 +199,26 @@ app.whenReady().then(async () => {
   ipcMain.on("atlas:open-external", (_e, url) => {
     if (typeof url === "string" && /^https?:\/\//i.test(url)) {
       shell.openExternal(url);
+    }
+  });
+
+  // Native Windows/desktop notification for approval_needed / job_completed
+  ipcMain.on("atlas:notify", (_e, payload) => {
+    try {
+      if (!Notification.isSupported()) return;
+      const title = String(payload?.title || "A.T.L.A.S").slice(0, 120);
+      const body = String(payload?.body || "").slice(0, 300);
+      const n = new Notification({ title, body, silent: false });
+      n.on("click", () => {
+        if (!mainWindow) return;
+        if (!mainWindow.isVisible()) mainWindow.show();
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+        mainWindow.moveTop();
+      });
+      n.show();
+    } catch (err) {
+      console.error("[ATLAS] Notification failed:", err.message);
     }
   });
 

@@ -981,6 +981,11 @@ async def _escalate_job(job_id: str, verdict: str, notes: str) -> dict[str, Any]
     )
     assert escalated is not None
     await _broadcast("approval_needed", escalated, extra={"reason": notes})
+    try:
+        from services import telegram_bridge
+        asyncio.create_task(telegram_bridge.send_approval_request(escalated, reason=notes))
+    except Exception as exc:
+        logger.debug("Telegram push skipped: %s", exc)
     return escalated
 
 
@@ -1119,10 +1124,19 @@ def _brief_to_prompt(channel: str, entry: Any) -> Optional[tuple[str, str]]:
             return None
         return (f"[Morning Brief] {channel}", entry.strip())
     if isinstance(entry, dict):
-        if entry.get("skip") is True or str(entry.get("action", "")).lower() == "skip":
+        if (
+            entry.get("skip") is True
+            or entry.get("dispatch") is False
+            or str(entry.get("action", "")).lower() == "skip"
+        ):
             return None
         title = entry.get("title") or f"[Morning Brief] {channel}"
-        prompt = entry.get("prompt") or entry.get("brief") or json.dumps(entry, ensure_ascii=False, indent=2)
+        prompt = (
+            entry.get("prompt")
+            or entry.get("brief")
+            or entry.get("hook_and_density_brief")
+            or json.dumps(entry, ensure_ascii=False, indent=2)
+        )
         return (str(title)[:80], str(prompt))
     return None
 
@@ -1147,10 +1161,12 @@ async def run_morning_dispatch(
         logger.warning("Failed to read %s: %s", path, exc)
         return {"ok": False, "error": f"Invalid JSON in {path}: {exc}"}
 
+    # Support both nested `data["channels"][...]` (Nightly Content Eval format) and flat top-level keys
+    channels_obj = data.get("channels") if isinstance(data.get("channels"), dict) else data
     dispatched_jobs: list[dict[str, Any]] = []
 
     # Twist Mechanics (1 daily Short)
-    tm = _brief_to_prompt("twist-mechanics", data.get("twist_mechanics"))
+    tm = _brief_to_prompt("twist-mechanics", channels_obj.get("twist_mechanics"))
     if tm:
         job = await dispatch_job(
             project="content",
@@ -1161,21 +1177,35 @@ async def run_morning_dispatch(
         dispatched_jobs.append(job)
 
     # Mic Respawn (N funded slots + optional 1 organic test)
-    mr_raw = data.get("mic_respawn")
-    mr_entries = mr_raw if isinstance(mr_raw, list) else ([mr_raw] if mr_raw else [])
-    for entry in mr_entries:
-        mr = _brief_to_prompt("mic-respawn", entry)
-        if mr:
+    mr_raw = channels_obj.get("mic_respawn")
+    if isinstance(mr_raw, dict) and isinstance(mr_raw.get("active_funded_priority_campaigns"), list):
+        if mr_raw.get("dispatch", True) is not False:
+            mr_prompt = (
+                "Execute today's Mic Respawn funded clip slots from C:\\Content\\memory\\evals\\latest-briefs.json:\n"
+                + json.dumps(mr_raw, ensure_ascii=False, indent=2)
+            )
             job = await dispatch_job(
                 project="content",
                 workflow="mic-respawn",
-                title=mr[0],
-                message=mr[1],
+                title=f"[Morning Brief] Mic Respawn ({today_ist})",
+                message=mr_prompt,
             )
             dispatched_jobs.append(job)
+    else:
+        mr_entries = mr_raw if isinstance(mr_raw, list) else ([mr_raw] if mr_raw else [])
+        for entry in mr_entries:
+            mr = _brief_to_prompt("mic-respawn", entry)
+            if mr:
+                job = await dispatch_job(
+                    project="content",
+                    workflow="mic-respawn",
+                    title=mr[0],
+                    message=mr[1],
+                )
+                dispatched_jobs.append(job)
 
     # GRAIN (2-3 flagship editorial2d/flat2d Reels/week ONLY; skip on off-days)
-    gr = _brief_to_prompt("grain", data.get("grain"))
+    gr = _brief_to_prompt("grain", channels_obj.get("grain"))
     if gr:
         job = await dispatch_job(
             project="content",

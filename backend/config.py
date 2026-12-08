@@ -67,14 +67,22 @@ T3_CLI_PATH: str = os.getenv(
 )
 T3_DEFAULT_PROVIDER: str = os.getenv("T3_DEFAULT_PROVIDER", "antigravity")
 T3_DEFAULT_MODEL: str = os.getenv("T3_DEFAULT_MODEL", "gemini-4-neon")
+CONTENT_EVALS_DIR: Path = Path(os.getenv(
+    "CONTENT_EVALS_DIR",
+    r"C:\Content\memory\evals",
+))
 CONTENT_EVAL_BRIEFS_PATH: Path = Path(os.getenv(
     "CONTENT_EVAL_BRIEFS_PATH",
-    r"C:\Content\memory\evals\latest-briefs.json",
+    str(CONTENT_EVALS_DIR / "latest-briefs.json"),
 ))
 WORKER_OUTPUT_SCHEMA_PATH: Path = Path(os.getenv(
     "WORKER_OUTPUT_SCHEMA_PATH",
     r"C:\Content\plans\worker-output-schema.json",
 ))
+
+# ─── Telegram Bot (optional phone video review + Approve/Revise buttons) ───
+TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "")
 T3_PROJECTS: dict[str, str] = {
     "content": "cfdd13dc-0f69-4958-aaa8-227967cb77d3",
     "atlas": "ca61be65-e868-42bf-be45-cfc5db456593",

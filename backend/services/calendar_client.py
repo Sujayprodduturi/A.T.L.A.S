@@ -3,12 +3,13 @@
 Reads events from Sujay's calendar — today's events and next 7 days.
 """
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
 from googleapiclient.discovery import build
 
-from services.google_auth import get_credentials
+from services.google_auth import get_credentials, is_authenticated
 
 logger = logging.getLogger("atlas.calendar")
 
@@ -17,9 +18,12 @@ _service = None
 
 def _get_service():
     global _service
+    if not is_authenticated():
+        _service = None
+        raise RuntimeError("Google OAuth token expired or missing — re-auth required")
     if _service is None:
         creds = get_credentials()
-        _service = build("calendar", "v3", credentials=creds)
+        _service = build("calendar", "v3", credentials=creds, cache_discovery=False)
     return _service
 
 
@@ -40,12 +44,12 @@ async def get_upcoming_events(days: int = 7) -> list[dict]:
     return await _fetch_events(now, end)
 
 
-async def _fetch_events(
+def _fetch_events_sync(
     time_min: datetime,
     time_max: datetime,
     max_results: int = 50,
 ) -> list[dict]:
-    """Fetch events between two timestamps."""
+    """Fetch events between two timestamps (sync helper)."""
     service = _get_service()
 
     events_result = service.events().list(
@@ -84,3 +88,15 @@ async def _fetch_events(
 
     logger.info("Fetched %d events (%s to %s)", len(events), time_min.date(), time_max.date())
     return events
+
+
+async def _fetch_events(
+    time_min: datetime,
+    time_max: datetime,
+    max_results: int = 50,
+) -> list[dict]:
+    """Fetch events between two timestamps (non-blocking)."""
+    return await asyncio.wait_for(
+        asyncio.to_thread(_fetch_events_sync, time_min, time_max, max_results),
+        timeout=20.0,
+    )

@@ -339,6 +339,48 @@ class OrchestratorPhase2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(second["skipped"])
         self.assertEqual(second["reason"], "already_dispatched_today")
 
+    async def test_morning_dispatch_nested_channels_format(self) -> None:
+        """(g) Morning dispatch parses nested channels.* format with dispatch: true/false."""
+        briefs_file = Path(self._tmpdir.name) / "nested-briefs.json"
+        briefs_file.write_text(
+            json.dumps({
+                "target_date": "2026-12-08",
+                "channels": {
+                    "twist_mechanics": {
+                        "dispatch": True,
+                        "title": "The Horse That Could Do Math",
+                        "hook_and_density_brief": "Open with Berlin horse tapping 12+9.",
+                    },
+                    "mic_respawn": {
+                        "dispatch": True,
+                        "active_funded_priority_campaigns": [{"name": "MCOC", "rate": "$2/1K"}],
+                    },
+                    "grain": {"dispatch": False, "reason": "Off-day"},
+                },
+            }),
+            encoding="utf-8",
+        )
+        mock_start = AsyncMock(return_value={
+            "thread_id": "thread-nested-1",
+            "link": "",
+            "status": "completed",
+            "exit_code": 0,
+            "output": _sample_output(channel="twist-mechanics"),
+            "reply": "Done",
+            "stderr": "",
+        })
+        mock_llm = AsyncMock(return_value={
+            "text": json.dumps({"verdict": "PASS", "notes": "OK", "revision_instructions": ""})
+        })
+        with patch.object(orchestrator.t3_bridge, "start_thread", mock_start), \
+             patch.object(orchestrator.t3_bridge, "send_message", AsyncMock()), \
+             patch("services.llm.complete", mock_llm):
+            res = await orchestrator.run_morning_dispatch(briefs_path=briefs_file, force=True)
+            await self._drain_watchers()
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["dispatched_count"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

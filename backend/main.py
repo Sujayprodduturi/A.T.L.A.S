@@ -24,6 +24,7 @@ from routes.orchestrator import router as orchestrator_router
 from services import scheduler
 from services import intel_scanner
 from services import orchestrator
+from services import telegram_bridge
 from services import wake
 from services.agent_registry import registry as agent_registry
 
@@ -58,6 +59,7 @@ async def lifespan(app: FastAPI):
     intel_scanner.attach_ws(ws_manager)
     orchestrator.init_db()
     orchestrator.attach_ws(ws_manager)
+    await telegram_bridge.start_polling()
     await scheduler.start(ws_manager)
 
     # Wake word listener — bridges "Hey ATLAS" detection to a WebSocket
@@ -84,6 +86,7 @@ async def lifespan(app: FastAPI):
     # ── Shutdown ──
     wake.stop_listener()
     await scheduler.stop()
+    await telegram_bridge.stop_polling()
     await orchestrator.shutdown()
     stop_watcher()
 
