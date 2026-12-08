@@ -911,6 +911,11 @@ a:hover { color: var(--cy-soft); }
   padding: 10px 12px;
   background: rgba(4,12,22,.72);
 }
+.studio-core .core-name {
+  font-size: 11px;
+  letter-spacing: .14em;
+  white-space: nowrap;
+}
 .studio-core-actions {
   display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap;
 }

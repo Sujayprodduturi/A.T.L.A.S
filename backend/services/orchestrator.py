@@ -1216,7 +1216,8 @@ async def run_morning_dispatch(
         dispatched_jobs.append(job)
 
     job_ids = [j["id"] for j in dispatched_jobs]
-    _record_dispatch_lock(today_ist, str(path), job_ids)
+    if job_ids:
+        _record_dispatch_lock(today_ist, str(path), job_ids)
     logger.info("Morning dispatch (%s) spawned %d job(s): %s", today_ist, len(job_ids), job_ids)
     return {
         "ok": True,

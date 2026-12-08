@@ -623,6 +623,7 @@ function playAudioBlob(blob) {
 
 function setVoxBadge(text, live) {
   const b = document.getElementById("vox-badge");
+  if (!b) return;
   b.textContent = text;
   b.classList.add("show");
   b.classList.toggle("live", !!live);
