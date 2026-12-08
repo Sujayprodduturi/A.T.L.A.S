@@ -24,7 +24,7 @@ from config import T3_CLI_PATH
 logger = logging.getLogger("atlas.t3_bridge")
 
 DEFAULT_TIMEOUT_SECONDS = 60.0
-DEFAULT_WAIT_TIMEOUT_SECONDS = 7200.0  # 2 hours for heavy multi-stage video renders
+DEFAULT_WAIT_TIMEOUT_SECONDS = 86400.0  # 24 hours for long multi-stage production sessions
 
 
 class T3BridgeError(RuntimeError):
