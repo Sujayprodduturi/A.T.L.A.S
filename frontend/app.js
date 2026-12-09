@@ -604,6 +604,9 @@ function playAudioBlob(blob) {
   return new Promise(async (resolve) => {
     try {
       const ctx = getAudioContext();
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
       const arrayBuf = await blob.arrayBuffer();
       const audioBuf = await ctx.decodeAudioData(arrayBuf);
       const source = ctx.createBufferSource();
@@ -619,6 +622,28 @@ function playAudioBlob(blob) {
       resolve();
     }
   });
+}
+
+async function speakProactiveAlert(text) {
+  if (!text || state.muted || state.speaking || state.recording || state.processing) return;
+  try {
+    state.speaking = true;
+    const blob = await fetchTTSAudio(text);
+    if (blob) {
+      await playAudioBlob(blob);
+    } else if ("speechSynthesis" in window) {
+      await new Promise((res) => {
+        const u = new SpeechSynthesisUtterance(text);
+        u.onend = res;
+        u.onerror = res;
+        window.speechSynthesis.speak(u);
+      });
+    }
+  } catch (err) {
+    console.debug("Proactive voice alert failed:", err);
+  } finally {
+    state.speaking = false;
+  }
 }
 
 function setVoxBadge(text, live) {
@@ -976,13 +1001,88 @@ const AGENT_DRILLDOWNS = {
 // STAGE OVERLAY
 // ═══════════════════════════════════════════════════════════
 
-function openOverlay(title, body, lines, foot) {
+function openOverlay(title, body, lines, foot, opts) {
   document.getElementById("ov-title").textContent = title;
-  document.getElementById("ov-body").innerHTML = typeof body === "string" ? escapeHtml(body) : "";
+  const bodyEl = document.getElementById("ov-body");
+  if (typeof body === "string") {
+    bodyEl.innerHTML = opts && opts.isHtml ? body : escapeHtml(body);
+  } else {
+    bodyEl.innerHTML = "";
+  }
   const box = document.getElementById("ov-lines");
   box.innerHTML = (lines || []).map(renderOverlayLine).join("");
   document.getElementById("ov-foot").textContent = foot || "DRILL-DOWN · LIVE DATA";
   document.getElementById("stage-overlay").classList.add("on");
+}
+
+function renderMarkdownToHtml(md) {
+  if (!md) return "";
+  // Strip optional YAML frontmatter
+  let text = String(md).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+  const lines = text.split(/\r?\n/);
+  const out = [];
+  let inUl = false;
+  let inOl = false;
+
+  const closeLists = () => {
+    if (inUl) { out.push("</ul>"); inUl = false; }
+    if (inOl) { out.push("</ol>"); inOl = false; }
+  };
+
+  const inlineFmt = (raw) => {
+    let s = escapeHtml(raw);
+    // Clean file:/// links into readable highlighted labels; keep https links clickable
+    s = s.replace(/\[([^\]]+)\]\((file:\/\/\/[^)]+)\)/g, '<span class="md-ref">$1</span>');
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+    return s;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      closeLists();
+      continue;
+    }
+    if (/^---+$/.test(line)) {
+      closeLists();
+      out.push("<hr>");
+      continue;
+    }
+    if (line.startsWith("### ")) {
+      closeLists();
+      out.push(`<h3>${inlineFmt(line.slice(4))}</h3>`);
+      continue;
+    }
+    if (line.startsWith("## ")) {
+      closeLists();
+      out.push(`<h2>${inlineFmt(line.slice(3))}</h2>`);
+      continue;
+    }
+    if (line.startsWith("# ")) {
+      closeLists();
+      out.push(`<h2>${inlineFmt(line.slice(2))}</h2>`);
+      continue;
+    }
+    if (/^[-*+]\s+/.test(line)) {
+      if (inOl) { out.push("</ol>"); inOl = false; }
+      if (!inUl) { out.push("<ul>"); inUl = true; }
+      out.push(`<li>${inlineFmt(line.replace(/^[-*+]\s+/, ""))}</li>`);
+      continue;
+    }
+    if (/^\d+\.\s+/.test(line)) {
+      if (inUl) { out.push("</ul>"); inUl = false; }
+      if (!inOl) { out.push("<ol>"); inOl = true; }
+      out.push(`<li>${inlineFmt(line.replace(/^\d+\.\s+/, ""))}</li>`);
+      continue;
+    }
+    closeLists();
+    out.push(`<p>${inlineFmt(line)}</p>`);
+  }
+  closeLists();
+  return `<div class="md-doc">${out.join("")}</div>`;
 }
 
 function renderOverlayLine(l) {
@@ -1051,8 +1151,13 @@ async function openVaultFile(name) {
     const r = await fetch(`${API}/vault/file?path=${encodeURIComponent("08 - ATLAS/" + name)}`);
     if (!r.ok) return;
     const data = await r.json();
-    const lines = (data.content || "").split("\n").slice(0, 40).map(l => l || " ");
-    openOverlay(`VAULT · ${name.toUpperCase()}`, "", lines, `08 - ATLAS/${name} · FIRST 40 LINES`);
+    openOverlay(
+      `VAULT · ${name.toUpperCase()}`,
+      renderMarkdownToHtml(data.content || ""),
+      [],
+      `08 - ATLAS/${name}`,
+      { isHtml: true }
+    );
   } catch (err) { console.error("Vault file failed:", err); }
 }
 
@@ -1797,17 +1902,42 @@ setInterval(() => {
 }, 5000);
 
 // ═══════════════════════════════════════════════════════════
-// WEBSOCKET — LIVE PUSH
+// WEBSOCKET — LIVE PUSH + 25s HEARTBEAT (SURVIVES PC SLEEP)
 // ═══════════════════════════════════════════════════════════
 
+let _ws = null;
+let _wsHeartbeat = null;
+let _wsLastPong = 0;
+
 function connectWS() {
+  if (_ws && (_ws.readyState === WebSocket.OPEN || _ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
   try {
     const proto = location.protocol === "https:" ? "wss" : "ws";
     const ws = new WebSocket(`${proto}://${location.host}/ws`);
+    _ws = ws;
+
+    ws.onopen = () => {
+      _wsLastPong = Date.now();
+      if (_wsHeartbeat) clearInterval(_wsHeartbeat);
+      _wsHeartbeat = setInterval(() => {
+        if (!_ws || _ws.readyState !== WebSocket.OPEN) return;
+        if (Date.now() - _wsLastPong > 65000) {
+          try { _ws.close(); } catch (_) {}
+          return;
+        }
+        try { _ws.send(JSON.stringify({ type: "ping" })); } catch (_) {}
+      }, 25000);
+    };
 
     ws.onmessage = (e) => {
       try {
         const msg = JSON.parse(e.data);
+        if (msg.type === "pong") {
+          _wsLastPong = Date.now();
+          return;
+        }
         if (msg.event === "agent_update") {
           applyAgentToNode(msg.data);
         } else if (msg.event === "interrupt") {
@@ -1846,29 +1976,49 @@ function connectWS() {
         } else if (msg.event === "task_added") {
           loadTasks();
         } else if (["job_updated", "approval_needed", "job_completed"].includes(msg.event)) {
-          loadOrchestratorJobs();
-          loadStudioPulse();
           const job = msg.data?.job;
-          if (msg.event === "approval_needed" && job) {
+          if (msg.event === "approval_needed" && job && !_notifiedAwaitingIds.has(job.id)) {
+            _notifiedAwaitingIds.add(job.id);
+            const ch = (job.workflow || "studio").replace(/-/g, " ");
             notifyDesktop(
-              `ATLAS · Review Needed (${(job.workflow || "STUDIO").toUpperCase()})`,
-              `${job.title} — ready to watch & approve in STUDIO tab.`
+              `ATLAS · Review Needed (${ch.toUpperCase()})`,
+              `${job.title} — ready to review in STUDIO tab.`
             );
+            speakProactiveAlert(`Sir, ${ch} needs your review in the Studio tab.`);
           } else if (msg.event === "job_completed" && job) {
             notifyDesktop(
               `ATLAS · Completed (${(job.workflow || "STUDIO").toUpperCase()})`,
               `${job.title} (${job.state.replace(/_/g, " ")})`
             );
           }
+          loadOrchestratorJobs();
+          loadStudioPulse();
         }
       } catch (_) {}
     };
-    ws.onclose = () => setTimeout(connectWS, 5000);
-    ws.onerror = () => ws.close();
+    ws.onclose = () => {
+      if (_wsHeartbeat) { clearInterval(_wsHeartbeat); _wsHeartbeat = null; }
+      _ws = null;
+      setTimeout(connectWS, 3000);
+    };
+    ws.onerror = () => { try { ws.close(); } catch (_) {} };
   } catch (_) {
-    setTimeout(connectWS, 10000);
+    setTimeout(connectWS, 5000);
   }
 }
+
+window.addEventListener("online", () => {
+  connectWS();
+  loadOrchestratorJobs();
+  loadStudioPulse();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    connectWS();
+    loadOrchestratorJobs();
+    loadStudioPulse();
+  }
+});
 
 function handleInterrupt(data) {
   if (data.type === "email") {
@@ -1988,15 +2138,17 @@ async function loadOrchestratorJobs() {
     const jobs = data.jobs || [];
     state.orchJobs = jobs;
 
-    // Fire a Windows desktop toast for any newly appearing awaiting_sujay job
+    // Fire a Windows desktop toast + voice alert for any newly appearing awaiting_sujay job
     for (const j of jobs) {
       if (j.state === "awaiting_sujay" && !_notifiedAwaitingIds.has(j.id)) {
         _notifiedAwaitingIds.add(j.id);
         if (_orchInitialLoadDone) {
+          const ch = (j.workflow || "studio").replace(/-/g, " ");
           notifyDesktop(
-            `ATLAS · Review Needed (${(j.workflow || "STUDIO").toUpperCase()})`,
+            `ATLAS · Review Needed (${ch.toUpperCase()})`,
             `${j.title} — click to open in STUDIO tab.`
           );
+          speakProactiveAlert(`Sir, ${ch} needs your review in the Studio tab.`);
         }
       }
     }
@@ -2292,9 +2444,10 @@ async function openEvalReport(dateStr) {
     const data = await r.json();
     openOverlay(
       `NIGHTLY CONTENT EVAL · ${data.date}`,
-      `<pre style="white-space:pre-wrap;font-family:var(--mono);font-size:11px;line-height:1.5;color:var(--tx)">${escapeHtml(data.content || "")}</pre>`,
+      renderMarkdownToHtml(data.content || ""),
       [],
-      `SOURCE · ${data.path}`
+      `SOURCE · ${data.path}`,
+      { isHtml: true }
     );
   } catch (err) {
     console.error("Failed to open eval report:", err);

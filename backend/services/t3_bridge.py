@@ -25,6 +25,40 @@ logger = logging.getLogger("atlas.t3_bridge")
 
 DEFAULT_TIMEOUT_SECONDS = 60.0
 DEFAULT_WAIT_TIMEOUT_SECONDS = 86400.0  # 24 hours for long multi-stage production sessions
+T3_SERVER_HOST = "127.0.0.1"
+T3_SERVER_PORT = 3773
+TRANSIENT_RETRY_DELAYS = (5.0, 15.0, 30.0)
+
+
+def _is_transient_conn_error(text: str) -> bool:
+    low = (text or "").lower()
+    return any(
+        needle in low
+        for needle in (
+            "could not reach the t3 code server",
+            "fetch failed",
+            "econnrefused",
+            "econnreset",
+            "socket hang up",
+        )
+    )
+
+
+async def is_server_reachable(timeout: float = 3.0) -> bool:
+    """Fast TCP probe to verify the local T3 Code server (`127.0.0.1:3773`) is accepting connections."""
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(T3_SERVER_HOST, T3_SERVER_PORT),
+            timeout=timeout,
+        )
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
 
 
 class T3BridgeError(RuntimeError):
@@ -161,6 +195,12 @@ async def start_thread(
         else (DEFAULT_WAIT_TIMEOUT_SECONDS if wait else DEFAULT_TIMEOUT_SECONDS)
     )
     rc, payload, stderr = await _run_cli(args, stdin_text=message, timeout=effective_timeout)
+    for delay in TRANSIENT_RETRY_DELAYS:
+        if rc == 0 or not _is_transient_conn_error(f"{stderr} {payload}"):
+            break
+        logger.warning("T3 server unreachable on start_thread; retrying in %.0fs...", delay)
+        await asyncio.sleep(delay)
+        rc, payload, stderr = await _run_cli(args, stdin_text=message, timeout=effective_timeout)
 
     if not wait and rc != 0:
         raise T3BridgeError(
@@ -209,6 +249,12 @@ async def send_message(
         else (DEFAULT_WAIT_TIMEOUT_SECONDS if wait else DEFAULT_TIMEOUT_SECONDS)
     )
     rc, payload, stderr = await _run_cli(args, stdin_text=message, timeout=effective_timeout)
+    for delay in TRANSIENT_RETRY_DELAYS:
+        if rc == 0 or not _is_transient_conn_error(f"{stderr} {payload}"):
+            break
+        logger.warning("T3 server unreachable on send_message; retrying in %.0fs...", delay)
+        await asyncio.sleep(delay)
+        rc, payload, stderr = await _run_cli(args, stdin_text=message, timeout=effective_timeout)
 
     if not wait and rc != 0:
         raise T3BridgeError(

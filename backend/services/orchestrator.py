@@ -1288,6 +1288,11 @@ async def run_morning_dispatch(
     if not path.exists():
         return {"ok": True, "skipped": True, "reason": "briefs_file_missing", "path": str(path)}
 
+    # Guard: never burn the daily lock if T3 Code server (127.0.0.1:3773) is down/waking up
+    if not force and not await t3_bridge.is_server_reachable():
+        logger.warning("Morning dispatch deferred: T3 Code server unreachable at 127.0.0.1:3773 (will retry in 60s)")
+        return {"ok": False, "skipped": True, "reason": "t3_server_unreachable", "date": today_ist}
+
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception as exc:
