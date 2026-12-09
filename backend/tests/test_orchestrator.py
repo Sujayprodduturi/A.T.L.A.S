@@ -381,6 +381,60 @@ class OrchestratorPhase2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["dispatched_count"], 2)
 
+    async def test_dismiss_job_hides_from_list_and_nonblocking_start_polls(self) -> None:
+        """(h) Dismissed jobs stay hidden from list_jobs; wait=False saves thread_id immediately and polls show_thread."""
+        mock_start = AsyncMock(return_value={
+            "thread_id": "thread-poll-1",
+            "link": "https://app.t3.codes/threads/poll-1",
+            "status": "started",
+            "exit_code": 0,
+            "output": None,
+            "reply": "",
+            "stderr": "",
+        })
+        mock_show = AsyncMock(return_value={
+            "thread_id": "thread-poll-1",
+            "link": "https://app.t3.codes/threads/poll-1",
+            "status": "completed",
+            "pending_request_count": 0,
+            "latest_run_id": "run-1",
+            "messages": [{"role": "assistant", "text": json.dumps(_sample_output(channel="mic-respawn"))}],
+            "error": None,
+        })
+        mock_send = AsyncMock(return_value={
+            "thread_id": "thread-poll-1",
+            "status": "completed",
+            "exit_code": 0,
+            "output": _sample_output(channel="mic-respawn", workflow_stage="scheduled"),
+            "reply": "Scheduled",
+            "stderr": "",
+        })
+        mock_llm = AsyncMock(return_value={
+            "text": json.dumps({"verdict": "PASS", "needs_sujay_review": False, "notes": "Clean", "revision_instructions": ""})
+        })
+        with patch.object(orchestrator.t3_bridge, "start_thread", mock_start), \
+             patch.object(orchestrator.t3_bridge, "show_thread", mock_show), \
+             patch.object(orchestrator.t3_bridge, "send_message", mock_send), \
+             patch.object(orchestrator, "POLL_WATCH_INTERVAL_SECONDS", 0.01), \
+             patch("services.orchestrator.asyncio.sleep", AsyncMock()), \
+             patch("services.llm.complete", mock_llm):
+            job = await orchestrator.dispatch_job(
+                project="content",
+                workflow="mic-respawn",
+                message="Produce MCOC clip",
+            )
+            await self._drain_watchers()
+
+        final = orchestrator.get_job(job["id"])
+        assert final is not None
+        self.assertEqual(final["thread_id"], "thread-poll-1")
+        self.assertEqual(final["state"], orchestrator.STATE_SCHEDULED_OR_PUBLISHED)
+
+        # Dismiss hides it from default list_jobs()
+        await orchestrator.dismiss_job(job["id"])
+        visible_ids = [j["id"] for j in orchestrator.list_jobs()]
+        self.assertNotIn(job["id"], visible_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -221,6 +221,15 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_jobs_updated ON jobs(updated_at DESC);
             """
         )
+        # Safe additive migrations for existing jobs.db
+        for alter in (
+            "ALTER TABLE jobs ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE jobs ADD COLUMN last_seen_run_id TEXT DEFAULT ''",
+        ):
+            try:
+                conn.execute(alter)
+            except sqlite3.OperationalError:
+                pass
 
 
 def _row_to_job(row: sqlite3.Row) -> dict[str, Any]:
@@ -275,11 +284,14 @@ def list_jobs(
     *,
     state: Optional[str] = None,
     workflow: Optional[str] = None,
+    include_dismissed: bool = False,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
     init_db()
     clauses: list[str] = []
     params: list[Any] = []
+    if not include_dismissed:
+        clauses.append("COALESCE(dismissed, 0) = 0")
     if state:
         clauses.append("state = ?")
         params.append(state)
@@ -294,6 +306,22 @@ def list_jobs(
             params,
         ).fetchall()
         return [_row_to_job(r) for r in rows]
+
+
+async def dismiss_job(job_id: str) -> dict[str, Any]:
+    """Hide a finished/past job from the STUDIO tab list (persisted in SQLite)."""
+    job = get_job(job_id)
+    if not job:
+        raise KeyError(f"Job not found: {job_id}")
+    updated = update_job(
+        job_id,
+        dismissed=1,
+        event_type="dismissed",
+        event_detail="Removed from STUDIO list by user",
+    )
+    assert updated is not None
+    await _broadcast("job_updated", updated)
+    return updated
 
 
 def update_job(job_id: str, *, event_type: Optional[str] = None, event_detail: str = "", **fields: Any) -> Optional[dict[str, Any]]:
@@ -416,12 +444,73 @@ async def dispatch_job(
     return job
 
 
+POLL_WATCH_INTERVAL_SECONDS = 20.0
+
+
+async def _poll_thread_until_done(
+    job_id: str,
+    thread_id: str,
+    *,
+    previous_run_id: str = "",
+    poll_interval: float = POLL_WATCH_INTERVAL_SECONDS,
+) -> dict[str, Any]:
+    """Poll `t3 thread show` every `poll_interval` seconds until the turn completes."""
+    saw_new_run = not previous_run_id
+    while True:
+        current = get_job(job_id)
+        if not current or current["state"] == STATE_CANCELLED:
+            return {"thread_id": thread_id, "status": "cancelled", "exit_code": 0, "reply": "", "output": None, "stderr": ""}
+
+        try:
+            info = await t3_bridge.show_thread(thread_id, messages=5)
+        except Exception as exc:
+            logger.debug("Poll show_thread transient error for %s (%s): %s", job_id, thread_id, exc)
+            await asyncio.sleep(poll_interval)
+            continue
+
+        t_status = (info.get("status") or "").lower()
+        latest_run = str(info.get("latest_run_id") or "")
+        if previous_run_id and latest_run and latest_run != previous_run_id:
+            saw_new_run = True
+
+        # Keep polling while running, or before a follow-up turn's new run has appeared
+        if t_status in {"running", "preparing", "queued", "starting"} or (previous_run_id and not saw_new_run):
+            await asyncio.sleep(poll_interval)
+            continue
+
+        if latest_run:
+            update_job(job_id, last_seen_run_id=latest_run)
+
+        last_assistant = ""
+        for m in reversed(info.get("messages", [])):
+            if m.get("role") == "assistant" and m.get("text"):
+                last_assistant = m["text"]
+                break
+
+        if info.get("pending_request_count", 0) > 0 or t_status == "waiting":
+            mapped_status, exit_code = "waiting_for_answer", 2
+        elif t_status in {"completed", "idle"}:
+            mapped_status, exit_code = "completed", 0
+        else:
+            mapped_status, exit_code = "failed", 1
+
+        return {
+            "thread_id": thread_id,
+            "link": info.get("link", ""),
+            "status": mapped_status,
+            "exit_code": exit_code,
+            "output": None,
+            "reply": last_assistant,
+            "stderr": str(info.get("error") or ""),
+        }
+
+
 async def _run_and_watch_job(
     job_id: str,
     options: Optional[dict[str, str]] = None,
 ) -> None:
-    """Launch the T3 thread with `--wait` and supervise its completion."""
-    job = update_job(job_id, state=STATE_RUNNING, event_type="running", event_detail="Starting T3 thread (--wait)")
+    """Launch the T3 thread without `--wait` so `thread_id` is persisted immediately, then poll until done."""
+    job = update_job(job_id, state=STATE_RUNNING, event_type="running", event_detail="Starting T3 thread")
     if not job:
         return
     await _broadcast("job_updated", job)
@@ -436,21 +525,21 @@ async def _run_and_watch_job(
             model=job["model"] or None,
             options=options,
             output_schema_path=schema_path,
-            wait=True,
+            wait=False,
         )
     except t3_bridge.T3BridgeTimeoutError as exc:
-        logger.warning("Job %s --wait timed out; handing off to 60s poller: %s", job_id, exc)
+        logger.warning("Job %s start timed out; handing off to poller: %s", job_id, exc)
         handover = update_job(
             job_id,
             state=STATE_RUNNING,
             event_type="wait_timeout_handover",
-            event_detail=f"{exc} — 60s recovery poller will track completion",
+            event_detail=f"{exc} — recovery poller will track completion",
         )
         if handover:
             await _broadcast("job_updated", handover)
         return
     except Exception as exc:
-        logger.exception("Job %s failed to start/wait", job_id)
+        logger.exception("Job %s failed to start", job_id)
         failed_job = update_job(
             job_id,
             state=STATE_FAILED,
@@ -462,6 +551,27 @@ async def _run_and_watch_job(
             await _broadcast("job_updated", failed_job)
         return
 
+    # Persist thread_id + link immediately (~2s after dispatch) so it can never be orphaned
+    tid = result.get("thread_id") or ""
+    link = result.get("link") or ""
+    if tid:
+        updated = update_job(
+            job_id,
+            thread_id=tid,
+            thread_link=link,
+            event_type="thread_started",
+            event_detail=f"thread_id={tid}",
+        )
+        if updated:
+            await _broadcast("job_updated", updated)
+
+    # If start_thread returned 'started' (live wait=False), poll `show_thread` every 20s until done
+    if result.get("status") == "started" and tid:
+        await asyncio.sleep(5.0)
+        result = await _poll_thread_until_done(job_id, tid)
+        if result.get("status") == "cancelled":
+            return
+
     await _handle_turn_result(job_id, result)
 
 
@@ -471,12 +581,13 @@ async def _send_and_watch_job(
     *,
     is_publish_order: bool = False,
 ) -> None:
-    """Send a follow-up message (revision or publish order) to an existing T3 thread and wait."""
+    """Send a follow-up message (revision or publish order) to an existing T3 thread and poll until done."""
     job = get_job(job_id)
     if not job or not job.get("thread_id"):
         logger.warning("Cannot send message to job %s: missing thread_id", job_id)
         return
 
+    prev_run_id = str(job.get("last_seen_run_id") or "")
     next_state = STATE_DISPATCHED_TO_PUBLISH if is_publish_order else STATE_RUNNING
     job = update_job(
         job_id,
@@ -493,15 +604,15 @@ async def _send_and_watch_job(
             thread_id=job["thread_id"],
             message=message,
             output_schema_path=schema_path,
-            wait=True,
+            wait=False,
         )
     except t3_bridge.T3BridgeTimeoutError as exc:
-        logger.warning("Job %s follow-up --wait timed out; handing off to 60s poller: %s", job_id, exc)
+        logger.warning("Job %s follow-up timed out; handing off to poller: %s", job_id, exc)
         handover = update_job(
             job_id,
             state=next_state,
             event_type="wait_timeout_handover",
-            event_detail=f"{exc} — 60s recovery poller will track completion",
+            event_detail=f"{exc} — recovery poller will track completion",
         )
         if handover:
             await _broadcast("job_updated", handover)
@@ -518,6 +629,16 @@ async def _send_and_watch_job(
         if failed_job:
             await _broadcast("job_updated", failed_job)
         return
+
+    if result.get("status") == "sent":
+        await asyncio.sleep(5.0)
+        result = await _poll_thread_until_done(
+            job_id,
+            job["thread_id"],
+            previous_run_id=prev_run_id,
+        )
+        if result.get("status") == "cancelled":
+            return
 
     if is_publish_order and result.get("status") == "completed":
         worker_out = _extract_worker_output(result)

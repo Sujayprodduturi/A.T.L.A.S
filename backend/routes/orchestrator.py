@@ -141,6 +141,16 @@ async def cancel_job(job_id: str, req: CancelRequest = CancelRequest()):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@router.post("/jobs/{job_id}/dismiss")
+async def dismiss_job(job_id: str):
+    """Permanently hide a finished/past session from the STUDIO tab."""
+    try:
+        job = await orchestrator.dismiss_job(job_id)
+        return {"ok": True, "job": job}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @router.post("/callback")
 async def orchestrator_callback(req: CallbackRequest):
     res = await orchestrator.handle_callback(req.model_dump())

@@ -28,7 +28,7 @@ _ws_manager = None  # Set by start() — avoids circular import
 # Check interval in seconds
 CHECK_INTERVAL = 300   # 5 minutes — gmail/calendar
 INTEL_INTERVAL = 900   # 15 minutes — intel scan
-ORCH_POLL_INTERVAL = 60  # 60 seconds — T3 orchestrator crash-recovery & morning dispatch
+ORCH_POLL_INTERVAL = 20  # 20 seconds — T3 orchestrator completion polling & morning dispatch
 _last_intel: float = 0.0
 
 # Track what we've already surfaced to avoid duplicates

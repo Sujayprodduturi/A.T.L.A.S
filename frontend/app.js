@@ -2167,9 +2167,11 @@ function renderOrchestratorCardHTML(job) {
     btns.push(`<button class="cbtn danger" onclick="cancelOrchJob('${escapeAttr(job.id)}')">CANCEL</button>`);
   }
 
+  const canDismiss = !isAwaiting && !isActive;
   return `<div class="card orch-card ${isAwaiting ? "urgent" : ""}">
     <div class="bar"></div>
     <div class="card-row">
+      ${canDismiss ? `<div class="card-check" title="Remove finished session" onclick="dismissOrchJob('${escapeAttr(job.id)}')"></div>` : ""}
       <div class="card-main" style="width:100%">
         <div class="orch-badges">
           <span class="orch-badge ch-${escapeAttr(wf)}">${escapeHtml(wf.replace("-", " "))}</span>
@@ -2242,6 +2244,20 @@ async function cancelOrchJob(jobId) {
     });
     if (r.ok) await loadOrchestratorJobs();
   } catch (err) { console.error("Cancel failed:", err); }
+}
+
+async function dismissOrchJob(jobId) {
+  // Optimistically remove from HUD immediately, then persist in SQLite
+  state.orchJobs = (state.orchJobs || []).filter(j => j.id !== jobId);
+  renderCards();
+  try {
+    await fetch(`${API}/orchestrator/jobs/${encodeURIComponent(jobId)}/dismiss`, {
+      method: "POST",
+    });
+  } catch (err) {
+    console.error("Dismiss failed:", err);
+    await loadOrchestratorJobs();
+  }
 }
 
 // ── DESKTOP NOTIFICATIONS (Electron IPC + Web fallback) ──
