@@ -31,15 +31,17 @@ async def text_to_speech(req: TTSRequest):
     try:
         provider = get_provider()
         audio_bytes = await provider.synthesize(req.text, voice=req.voice)
+        media_type = getattr(provider, "media_type", "audio/wav")
+        ext = "mp3" if "mpeg" in media_type else "wav"
         registry.update(
             "vox", state="online",
-            stats=[["TTS", "Kokoro"], ["STT", "faster-whisper"], ["VOICE", "bm_george"]],
+            stats=[["TTS", provider.__class__.__name__], ["STT", "faster-whisper"], ["VOICE", req.voice or "default"]],
             line=f"Spoke: {req.text[:60]}",
         )
         return Response(
             content=audio_bytes,
-            media_type="audio/wav",
-            headers={"Content-Disposition": "inline; filename=atlas-speech.wav"},
+            media_type=media_type,
+            headers={"Content-Disposition": f"inline; filename=atlas-speech.{ext}"},
         )
     except Exception as e:
         logger.error("TTS failed: %s", e)

@@ -4,9 +4,11 @@ POST /chat — accepts user message, classifies intent, streams response.
 Injects vault context into system prompt for grounded replies.
 """
 
+import asyncio
 import json
 import logging
 import re
+import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
@@ -33,6 +35,38 @@ router = APIRouter(tags=["chat"])
 # Load system prompt template
 _prompt_dir = Path(__file__).resolve().parent.parent / "prompts"
 _system_template = (_prompt_dir / "system_freeform.md").read_text(encoding="utf-8")
+
+# Short in-memory cache so chat never stalls 2-6s waiting on Gmail/Calendar HTTP calls
+_context_cache: dict = {"emails": [], "emails_ts": 0.0, "events": [], "events_ts": 0.0}
+_CONTEXT_TTL = 90.0
+
+
+async def _get_cached_emails() -> list[dict]:
+    now = time.time()
+    if now - _context_cache["emails_ts"] < _CONTEXT_TTL:
+        return _context_cache["emails"]
+    try:
+        from services import gmail_client
+        items = await asyncio.wait_for(gmail_client.list_unread(max_results=12), timeout=2.0)
+        _context_cache["emails"] = items
+        _context_cache["emails_ts"] = now
+        return items
+    except Exception:
+        return _context_cache["emails"]
+
+
+async def _get_cached_events() -> list[dict]:
+    now = time.time()
+    if now - _context_cache["events_ts"] < _CONTEXT_TTL:
+        return _context_cache["events"]
+    try:
+        from services.calendar_client import get_today_events
+        items = await asyncio.wait_for(get_today_events(), timeout=2.0)
+        _context_cache["events"] = items
+        _context_cache["events_ts"] = now
+        return items
+    except Exception:
+        return _context_cache["events"]
 
 
 class ChatRequest(BaseModel):
@@ -426,16 +460,12 @@ async def chat(req: ChatRequest):
     # SESSION STATE — always changing, never cached.
     connector_status = _build_connector_status()
     ist = timezone(timedelta(hours=5, minutes=30))
-    jst = timezone(timedelta(hours=9))
     now = datetime.now(ist)
-    now_jst = now.astimezone(jst)
-    day_n = (now.date() - datetime(2026, 7, 9).date()).days
     session_state = [
         "## SESSION STATE (live, not cached)",
         "",
         f"Date: {now.strftime('%A, %d %B %Y')}",
-        f"Time: {now.strftime('%I:%M %p IST')} / {now_jst.strftime('%I:%M %p JST')}",
-        f"Day {day_n} of 90-day MVP mission",
+        f"Time: {now.strftime('%I:%M %p IST')}",
         "",
         "Connector status:",
         connector_status,
@@ -460,14 +490,15 @@ async def chat(req: ChatRequest):
     except Exception:
         pass
 
-    # Inject loaded email + event summaries so the LLM can answer "did I get
-    # an email from X?" without needing a live Gmail search.
+    # Inject cached email + event summaries in parallel (zero latency on cache hit)
     try:
-        from services import gmail_client
-        loaded_emails = await gmail_client.list_unread(max_results=15)
+        loaded_emails, loaded_events = await asyncio.gather(
+            _get_cached_emails(),
+            _get_cached_events(),
+        )
         if loaded_emails:
             email_lines = []
-            for m in loaded_emails[:12]:
+            for m in loaded_emails[:10]:
                 sender = (m.get("from") or "").replace("<", "(").replace(">", ")")[:60]
                 subj = (m.get("subject") or "(no subject)")[:80]
                 email_lines.append(f"- {subj} — from {sender}")
@@ -475,19 +506,10 @@ async def chat(req: ChatRequest):
             session_state.append(
                 "### LOADED EMAILS (Primary + LinkedIn, last 3 days)\n"
                 + "\n".join(email_lines)
-                + "\n\nWhen the user asks about a specific email, reference these. "
-                "If the email isn't listed here, say it's not in the last 3 days of "
-                "Primary/LinkedIn emails currently loaded."
             )
-    except Exception:
-        pass
-
-    try:
-        from services.calendar_client import get_today_events
-        loaded_events = await get_today_events()
         if loaded_events:
             event_lines = []
-            for ev in loaded_events[:10]:
+            for ev in loaded_events[:8]:
                 summary = (ev.get("summary") or "(no title)")[:60]
                 start_str = ev.get("start", "")
                 try:
@@ -500,7 +522,6 @@ async def chat(req: ChatRequest):
             session_state.append(
                 "### TODAY'S CALENDAR\n"
                 + "\n".join(event_lines)
-                + "\n\nReference these events when the user asks about their schedule."
             )
     except Exception:
         pass
@@ -760,11 +781,13 @@ async def chat(req: ChatRequest):
             elif req.article_url and not article_block:
                 yield f"data: {json.dumps({'type': 'article_failed', 'url': req.article_url})}\n\n"
 
-            # Stream LLM response
+            # Stream LLM response (crisp max_tokens keeps latency low and replies punchy)
+            reply_max_tokens = 320 if route == "quick_ack" else 750
             async for chunk in llm.stream(
                 messages=messages,
                 system=system_prompt,
                 route=route,
+                max_tokens=reply_max_tokens,
                 tools=web_tools,
                 thinking=thinking_cfg,
             ):

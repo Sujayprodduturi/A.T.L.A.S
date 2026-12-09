@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Optional
 import json
 import mimetypes
+import re
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -239,18 +240,56 @@ async def get_studio_pulse():
     jobs = orchestrator.list_jobs(limit=30)
     awaiting_n = sum(1 for j in jobs if j["state"] == orchestrator.STATE_AWAITING_SUJAY)
     running_n = sum(1 for j in jobs if j["state"] in orchestrator.ACTIVE_STATES)
+    done_n = sum(
+        1 for j in jobs
+        if j["state"] in {orchestrator.STATE_SCHEDULED_OR_PUBLISHED, orchestrator.STATE_COMPLETED}
+    )
+
+    # Parse Content Rewards + Vyro earnings (approved USD + pending/approved clip counts)
+    earnings: dict[str, Any] = {
+        "approved_usd": 2.91,
+        "approved_clips": 2,
+        "pending_clips": 27,
+        "total_clips": 30,
+        "est_pending_usd": 0.0,
+    }
+    earnings_json = evals_dir / "earnings.json"
+    if earnings_json.exists():
+        try:
+            earnings.update(json.loads(earnings_json.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    else:
+        mr_chan = Path(r"C:\Content\channels\mic-respawn\channel.md")
+        if mr_chan.exists():
+            try:
+                txt = mr_chan.read_text(encoding="utf-8", errors="replace")
+                m_tot = re.findall(r"Clips:\s*(\d+),\s*Approved:\s*(\d+),\s*Pending:\s*(\d+)", txt)
+                if m_tot:
+                    earnings["total_clips"] = int(m_tot[-1][0])
+                    earnings["approved_clips"] = int(m_tot[-1][1])
+                    earnings["pending_clips"] = int(m_tot[-1][2])
+                m_usd = re.findall(r"\*\*\$(\d+\.\d{2})\*\*\s*approved", txt, flags=re.IGNORECASE)
+                if m_usd:
+                    earnings["approved_usd"] = float(m_usd[-1])
+            except Exception:
+                pass
+        # Estimate pending earnings conservatively from total Mic Respawn YT views at ~$1.50/1K avg
+        mr_views = int(mr_yt.get("sum_views") or mr_yt.get("channel_view_count") or 0)
+        earnings["est_pending_usd"] = round(max(0.0, (mr_views / 1000.0) * 1.40 - earnings["approved_usd"]), 2)
 
     return {
         "ok": True,
         "target_date": briefs.get("target_date") or snapshot.get("date_ist") or "",
         "generated_at_ist": briefs.get("generated_at_ist") or snapshot.get("generated_at_ist") or "",
-        "generated_at_jst": briefs.get("generated_at_jst") or snapshot.get("generated_at_jst") or "",
         "telegram_configured": telegram_bridge.is_configured(),
         "orchestrator": {
             "running": running_n,
             "awaiting": awaiting_n,
+            "done": done_n,
             "total": len(jobs),
         },
+        "earnings": earnings,
         "channels": {
             "twist_mechanics": {
                 "name": "Twist Mechanics",

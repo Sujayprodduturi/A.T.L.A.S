@@ -1818,36 +1818,8 @@ async function loadCost() {
 }
 
 async function loadMission() {
-  try {
-    const r = await fetch(`${API}/metrics/mission`);
-    if (!r.ok) return;
-    const m = await r.json();
-    _missionDay = m.day;
-
-    document.getElementById("top-day").textContent =
-      `DAY ${m.day} / ${m.total_days} · WK ${m.week}`;
-
-    // mission ring — fills as days elapse
-    const circ = 138.2;
-    document.getElementById("ring-mission").setAttribute(
-      "stroke-dashoffset", (circ * (1 - m.day / m.total_days)).toFixed(1));
-    document.getElementById("ring-mission-text").textContent = `D-${m.d_minus}`;
-    document.getElementById("bb-mission").innerHTML =
-      `${m.on_track ? "On track" : "Behind"} <small>· ${m.day}/${m.total_days} elapsed</small>`;
-
-    // validation ring
-    const v = m.validation;
-    document.getElementById("ring-validation").setAttribute(
-      "stroke-dashoffset", (circ * (1 - (v.done / Math.max(1, v.target)))).toFixed(1));
-    document.getElementById("ring-validation-text").textContent = `${v.done}/${v.target}`;
-    document.getElementById("bb-validation").innerHTML =
-      `Interviews <small>· ${v.scheduled} scheduled</small>`;
-
-    // decisions
-    const d = m.decisions;
-    document.getElementById("bb-decisions").innerHTML =
-      `${d.open} <small>${d.urgent ? `· ${d.urgent} urgent` : ""}</small>`;
-  } catch (err) { console.error("Mission load failed:", err); }
+  // Replaced by live Content Studio Pulse + Earnings in bottom bar
+  if (!document.getElementById("ring-mission")) return;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -2371,6 +2343,48 @@ async function loadStudioPulse() {
     const tm = ch.twist_mechanics || {};
     const mr = ch.mic_respawn || {};
     const gr = ch.grain || {};
+    const orch = data.orchestrator || {};
+    const earn = data.earnings || {};
+
+    // Top-bar studio status
+    const topSt = document.getElementById("top-studio");
+    if (topSt) {
+      topSt.textContent = orch.awaiting > 0
+        ? `STUDIO · ${orch.awaiting} AWAITING`
+        : orch.running > 0
+          ? `STUDIO · ${orch.running} RUNNING`
+          : `STUDIO · ${orch.done || 0} SHIPPED`;
+    }
+
+    // Bottom bar: STUDIO · VIEWS
+    const totalViews = Number(tm.views || 0) + Number(mr.views || 0);
+    const totalVideos = Number(tm.videos || 0) + Number(mr.videos || 0);
+    const viewsShort = totalViews >= 1000 ? `${(totalViews / 1000).toFixed(1)}K` : String(totalViews);
+    const ringV = document.getElementById("ring-studio-views");
+    const ringVTxt = document.getElementById("ring-studio-views-text");
+    const bbViews = document.getElementById("bb-studio-views");
+    if (ringV) ringV.setAttribute("stroke-dashoffset", (138.2 * (1 - Math.min(1, totalViews / 50000))).toFixed(1));
+    if (ringVTxt) ringVTxt.textContent = viewsShort;
+    if (bbViews) bbViews.innerHTML = `${totalViews.toLocaleString()} <small>· ${totalVideos} videos</small>`;
+
+    // Bottom bar: STUDIO · QUEUE
+    const ringQ = document.getElementById("ring-studio-queue");
+    const ringQTxt = document.getElementById("ring-studio-queue-text");
+    const bbQ = document.getElementById("bb-studio-queue");
+    const qActive = (orch.running || 0) + (orch.awaiting || 0);
+    const qTotal = Math.max(1, orch.total || 0);
+    if (ringQ) ringQ.setAttribute("stroke-dashoffset", (138.2 * (1 - Math.min(1, (orch.done || 0) / qTotal))).toFixed(1));
+    if (ringQTxt) ringQTxt.textContent = `${orch.done || 0}/${orch.total || 0}`;
+    if (bbQ) bbQ.innerHTML = `${orch.running || 0} running <small>· ${orch.awaiting || 0} awaiting</small>`;
+
+    // Bottom bar: EARNINGS · CR + VYRO
+    const bbEarn = document.getElementById("bb-earnings");
+    if (bbEarn) {
+      const appUsd = Number(earn.approved_usd || 0).toFixed(2);
+      const pendClips = Number(earn.pending_clips || 0);
+      const estPend = Number(earn.est_pending_usd || 0);
+      bbEarn.innerHTML = `$${appUsd} <small>approved · ${pendClips} pending${estPend > 0 ? ` (~$${estPend.toFixed(0)} est)` : ""}</small>`;
+    }
 
     const cardsEl = document.getElementById("studio-cards");
     if (cardsEl) {

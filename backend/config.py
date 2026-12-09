@@ -34,8 +34,8 @@ BACKEND_HOST: str = os.getenv("BACKEND_HOST", "127.0.0.1")
 BACKEND_PORT: int = int(os.getenv("BACKEND_PORT", "8787"))
 
 # ─── Voice — TTS ───
-TTS_PROVIDER: str = os.getenv("TTS_PROVIDER", "kokoro")
-TTS_VOICE: str = os.getenv("TTS_VOICE", "bm_george")
+TTS_PROVIDER: str = os.getenv("TTS_PROVIDER", "edge")
+TTS_VOICE: str = os.getenv("TTS_VOICE", "en-GB-RyanNeural")
 
 # ─── Web Search (Anthropic native server tool) ───
 # When enabled, ATLAS can search the web on freeform/news answers. The model
