@@ -9,7 +9,7 @@ metadata:
 
 ATLAS repo: https://github.com/Sujayprodduturi/A.T.L.A.S (public — never commit vault/ or credentials)
 Local path: C:\A.T.L.A.S
-Stack: Electron + Python FastAPI (port 8787) + Anthropic API (Sonnet 5 + Haiku 4.5) + Kokoro TTS + faster-whisper STT
+Stack: Electron + Python FastAPI (port 8787) + Anthropic API (Opus 5.5 QA + Sonnet 5 + Haiku 4.5) + Edge Neural TTS (en-GB-RyanNeural; Kokoro fallback) + faster-whisper STT
 Vault: C:\A.T.L.A.S\vault\08 - ATLAS
 Google Cloud OAuth (Gmail/Calendar): configured locally via .env / google_credentials/ (never commit)
 
