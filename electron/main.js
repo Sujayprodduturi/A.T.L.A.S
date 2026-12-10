@@ -9,6 +9,7 @@
 
 const { app, BrowserWindow, globalShortcut, ipcMain, Notification, shell } = require("electron");
 const { spawn } = require("child_process");
+const fs = require("fs");
 const path = require("path");
 const http = require("http");
 
@@ -24,6 +25,24 @@ const HEALTH_TIMEOUT_MS = 30000;
 
 let mainWindow = null;
 let pythonProcess = null;
+let logStream = null;
+let restartAttempts = 0;
+let restartTimer = null;
+let watchdogTimer = null;
+let consecutiveHealthFails = 0;
+
+function appendLog(line) {
+  const stamp = new Date().toISOString();
+  const entry = `[${stamp}] ${line}\n`;
+  try {
+    if (!logStream) {
+      const logDir = path.join(getProjectRoot(), "logs");
+      fs.mkdirSync(logDir, { recursive: true });
+      logStream = fs.createWriteStream(path.join(logDir, "backend.log"), { flags: "a" });
+    }
+    logStream.write(entry);
+  } catch (_) {}
+}
 
 // ── Resolve paths ──
 function getBackendDir() {
@@ -42,12 +61,14 @@ function getProjectRoot() {
   return path.join(__dirname, "..");
 }
 
-// ── Spawn Python backend ──
+// ── Spawn Python backend (with persistent logs + auto-restart supervisor) ──
 function startBackend() {
+  if (pythonProcess || app.isQuitting) return;
   const backendDir = getBackendDir();
   const pythonCmd = process.platform === "win32" ? "python" : "python3";
 
   console.log(`[ATLAS] Starting backend in: ${backendDir}`);
+  appendLog(`[ATLAS] Starting backend in: ${backendDir}`);
 
   pythonProcess = spawn(pythonCmd, ["-u", "main.py"], {
     cwd: backendDir,
@@ -59,21 +80,79 @@ function startBackend() {
   });
 
   pythonProcess.stdout.on("data", (data) => {
-    process.stdout.write(`[backend] ${data}`);
+    const s = data.toString();
+    process.stdout.write(`[backend] ${s}`);
+    appendLog(`[stdout] ${s.trimEnd()}`);
   });
 
   pythonProcess.stderr.on("data", (data) => {
-    process.stderr.write(`[backend] ${data}`);
+    const s = data.toString();
+    process.stderr.write(`[backend] ${s}`);
+    appendLog(`[stderr] ${s.trimEnd()}`);
   });
 
   pythonProcess.on("error", (err) => {
     console.error("[ATLAS] Failed to start Python backend:", err.message);
+    appendLog(`[ERROR] Failed to start Python backend: ${err.message}`);
   });
 
   pythonProcess.on("exit", (code, signal) => {
     console.log(`[ATLAS] Backend exited: code=${code} signal=${signal}`);
+    appendLog(`[EXIT] Backend exited: code=${code} signal=${signal}`);
     pythonProcess = null;
+
+    if (!app.isQuitting) {
+      restartAttempts += 1;
+      const delayMs = Math.min(30000, 2000 * Math.pow(2, Math.min(restartAttempts - 1, 4)));
+      console.log(`[ATLAS] Auto-restarting backend in ${delayMs / 1000}s (attempt ${restartAttempts})...`);
+      appendLog(`[SUPERVISOR] Auto-restarting backend in ${delayMs / 1000}s (attempt ${restartAttempts})`);
+      if (restartTimer) clearTimeout(restartTimer);
+      restartTimer = setTimeout(async () => {
+        restartTimer = null;
+        startBackend();
+        try {
+          await waitForHealth();
+          restartAttempts = 0;
+          consecutiveHealthFails = 0;
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.executeJavaScript(
+              "if (typeof checkConnectors==='function'){checkConnectors();connectWS();loadOrchestratorJobs();loadStudioPulse();}"
+            ).catch(() => {});
+          }
+        } catch (err) {
+          appendLog(`[SUPERVISOR] Restart health check failed: ${err.message}`);
+        }
+      }, delayMs);
+    }
   });
+}
+
+function startWatchdog() {
+  if (watchdogTimer) clearInterval(watchdogTimer);
+  watchdogTimer = setInterval(() => {
+    if (app.isQuitting) return;
+    const req = http.get(HEALTH_URL, { timeout: 5000 }, (res) => {
+      res.resume();
+      if (res.statusCode === 200) {
+        consecutiveHealthFails = 0;
+        restartAttempts = 0;
+      } else {
+        consecutiveHealthFails += 1;
+      }
+    });
+    req.on("error", () => {
+      consecutiveHealthFails += 1;
+      if (consecutiveHealthFails >= 3 && !restartTimer) {
+        appendLog("[WATCHDOG] 3 consecutive /health failures — restarting backend");
+        consecutiveHealthFails = 0;
+        killBackend();
+        startBackend();
+      }
+    });
+    req.on("timeout", () => {
+      req.destroy();
+    });
+  }, 30000);
 }
 
 // ── Wait for backend health ──
@@ -183,9 +262,10 @@ app.whenReady().then(async () => {
   // Create window
   createWindow();
 
-  // Setup tray + hotkey
+  // Setup tray + hotkey + backend health watchdog
   setupTray(mainWindow, app);
   registerHotkey(mainWindow);
+  startWatchdog();
 
   // Wake-word IPC: when the renderer receives the wake WS event, it calls
   // atlas.requestFocus(). Bring the window to the foreground so Wispr Flow
@@ -237,8 +317,11 @@ app.whenReady().then(async () => {
 
 app.on("before-quit", () => {
   app.isQuitting = true;
+  if (restartTimer) clearTimeout(restartTimer);
+  if (watchdogTimer) clearInterval(watchdogTimer);
   globalShortcut.unregisterAll();
   killBackend();
+  if (logStream) { try { logStream.end(); } catch (_) {} }
 });
 
 app.on("window-all-closed", () => {
