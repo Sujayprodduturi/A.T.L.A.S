@@ -26,6 +26,7 @@ from config import (
     ORCHESTRATOR_DB,
     T3_DEFAULT_MODEL,
     T3_DEFAULT_PROVIDER,
+    T3_DEFAULT_THOUGHT_LEVEL,
     T3_PROJECTS,
     WORKER_OUTPUT_SCHEMA_PATH,
 )
@@ -515,6 +516,15 @@ async def _run_and_watch_job(
         return
     await _broadcast("job_updated", job)
 
+    effective_options = dict(options) if options else {}
+    if (
+        not effective_options
+        and (job["provider"] or "") == "antigravity"
+        and (job["model"] or "") == "gemini-4-neon"
+        and T3_DEFAULT_THOUGHT_LEVEL
+    ):
+        effective_options["thought_level"] = T3_DEFAULT_THOUGHT_LEVEL
+
     schema_path = WORKER_OUTPUT_SCHEMA_PATH if job["use_output_schema"] else None
     try:
         result = await t3_bridge.start_thread(
@@ -523,7 +533,7 @@ async def _run_and_watch_job(
             title=job["title"],
             provider=job["provider"] or None,
             model=job["model"] or None,
-            options=options,
+            options=effective_options or None,
             output_schema_path=schema_path,
             wait=False,
         )

@@ -68,6 +68,7 @@ T3_CLI_PATH: str = os.getenv(
 )
 T3_DEFAULT_PROVIDER: str = os.getenv("T3_DEFAULT_PROVIDER", "antigravity")
 T3_DEFAULT_MODEL: str = os.getenv("T3_DEFAULT_MODEL", "gemini-4-neon")
+T3_DEFAULT_THOUGHT_LEVEL: str = os.getenv("T3_DEFAULT_THOUGHT_LEVEL", "medium")
 CONTENT_EVALS_DIR: Path = Path(os.getenv(
     "CONTENT_EVALS_DIR",
     r"C:\Content\memory\evals",
