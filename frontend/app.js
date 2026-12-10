@@ -33,6 +33,7 @@ const state = {
   speaking: false,
   processing: false,
   activeTab: "all",
+  bulkSelectedByTab: {},          // per-tab Set/boolean for bulk select
   items: [],                      // unified interrupt cards
   orchJobs: [],                   // T3 orchestrator sessions & approvals
   agents: {},                     // registry snapshot
@@ -1369,6 +1370,7 @@ function renderCards() {
     }
   }
 
+  updateBulkBar();
   if (tab === "orch") {
     if (!orchJobs.length) {
       list.innerHTML = `<div class="empty-note">No T3 sessions dispatched yet. Say "Make today's Twist Mechanics Short" or dispatch via API.</div>`;
@@ -2258,6 +2260,76 @@ async function dismissOrchJob(jobId) {
     console.error("Dismiss failed:", err);
     await loadOrchestratorJobs();
   }
+}
+
+// ── PER-TAB BULK SELECT & CROSS ALL ──
+function _getBulkTargetsForTab(tab) {
+  if (!tab || tab === "all") return [];
+  if (tab === "orch") {
+    return (state.orchJobs || []).filter(
+      j => j.state !== "awaiting_sujay" && !["queued", "running", "inspecting", "dispatched_to_publish"].includes(j.state)
+    );
+  }
+  return state.items.filter(i => !i.snoozed && !i.done && i.kind === tab);
+}
+
+function updateBulkBar() {
+  const bar = document.getElementById("bulk-bar");
+  const box = document.getElementById("bulk-box");
+  const lbl = document.getElementById("bulk-label");
+  const btn = document.getElementById("bulk-apply-btn");
+  if (!bar) return;
+
+  const tab = state.activeTab;
+  const targets = _getBulkTargetsForTab(tab);
+  if (tab === "all" || targets.length === 0) {
+    bar.hidden = true;
+    return;
+  }
+
+  const isSelected = !!state.bulkSelectedByTab[tab];
+  const tabName = tab === "orch" ? "FINISHED STUDIO" : tab.toUpperCase();
+  bar.hidden = false;
+  if (box) {
+    box.classList.toggle("checked", isSelected);
+    box.textContent = isSelected ? "✓" : "";
+  }
+  if (lbl) {
+    lbl.textContent = isSelected
+      ? `SELECTED ALL ${targets.length} ${tabName}`
+      : `SELECT ALL ${tabName} (${targets.length})`;
+  }
+  if (btn) {
+    btn.textContent = tab === "orch"
+      ? `CLEAR ${targets.length}`
+      : `CROSS ${targets.length}`;
+    btn.disabled = !isSelected;
+    btn.style.opacity = isSelected ? "1" : "0.45";
+  }
+}
+
+function toggleBulkSelectTab() {
+  const tab = state.activeTab;
+  if (!tab || tab === "all") return;
+  state.bulkSelectedByTab[tab] = !state.bulkSelectedByTab[tab];
+  updateBulkBar();
+}
+
+async function applyBulkCrossTab() {
+  const tab = state.activeTab;
+  if (!tab || tab === "all" || !state.bulkSelectedByTab[tab]) return;
+  const targets = _getBulkTargetsForTab(tab);
+  state.bulkSelectedByTab[tab] = false;
+  if (tab === "orch") {
+    for (const j of targets) {
+      await dismissOrchJob(j.id);
+    }
+  } else {
+    for (const item of targets) {
+      toggleItem(item.id);
+    }
+  }
+  updateBulkBar();
 }
 
 // ── DESKTOP NOTIFICATIONS (Electron IPC + Web fallback) ──

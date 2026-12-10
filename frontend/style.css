@@ -808,6 +808,31 @@ a:hover { color: var(--cy-soft); }
 .orch-banner .ob-txt { flex: 1; }
 .orch-banner .ob-go { color: var(--cy); font-size: 10px; }
 
+.bulk-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin: 0 0 8px 0; padding: 6px 10px;
+  border: 1px solid rgba(79,209,255,.18);
+  border-radius: 3px;
+  background: rgba(6,16,28,.55);
+  font: 500 10px var(--mono); letter-spacing: .08em; color: rgba(207,230,245,.82);
+}
+.bulk-bar[hidden] { display: none; }
+.bulk-select {
+  display: flex; align-items: center; gap: 8px;
+  cursor: pointer; user-select: none;
+}
+.bulk-box {
+  width: 15px; height: 15px; border-radius: 2px;
+  border: 1px solid rgba(79,209,255,.45);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10px; color: var(--cy);
+  background: rgba(79,209,255,.06);
+}
+.bulk-box.checked {
+  background: rgba(79,209,255,.22);
+  border-color: var(--cy);
+}
+
 .orch-badges {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
   margin-bottom: 5px;

@@ -262,6 +262,14 @@
         <span class="ob-go">OPEN →</span>
       </div>
 
+      <div class="bulk-bar" id="bulk-bar" hidden>
+        <label class="bulk-select" onclick="toggleBulkSelectTab()">
+          <span class="bulk-box" id="bulk-box"></span>
+          <span id="bulk-label">SELECT ALL</span>
+        </label>
+        <button class="cbtn pri" id="bulk-apply-btn" onclick="applyBulkCrossTab()">CROSS ALL</button>
+      </div>
+
       <div class="card-list" id="card-list"></div>
       <button class="add-task" onclick="addTask()">+ Add task…</button>
     </div>
