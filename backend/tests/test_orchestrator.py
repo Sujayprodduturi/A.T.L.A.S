@@ -435,6 +435,68 @@ class OrchestratorPhase2Tests(unittest.IsolatedAsyncioTestCase):
         visible_ids = [j["id"] for j in orchestrator.list_jobs()]
         self.assertNotIn(job["id"], visible_ids)
 
+    async def test_adopt_thread_and_multimodal_qa_content(self) -> None:
+        """(i) Opt-in adopt_thread tracks external thread & multimodal QA attaches script + image blocks."""
+        # Create sample script + tiny PNG artifact on disk
+        script_p = Path(self._tmpdir.name) / "BEAT_SHEET.md"
+        script_p.write_text("# Hook\n0.0s: Why spies mailed Monopoly games.", encoding="utf-8")
+        img_p = Path(self._tmpdir.name) / "STORYBOARD_v1.png"
+        img_p.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+
+        out = _sample_output(
+            channel="grain",
+            workflow_stage="storyboard",
+            artifact_paths=[str(script_p), str(img_p)],
+        )
+        blocks = await orchestrator._build_multimodal_qa_content(
+            {"id": "job_mm", "workflow": "grain", "title": "Test", "revision_count": 0, "max_revisions": 3},
+            out,
+            "Completed storyboard.",
+        )
+        self.assertTrue(any(b.get("type") == "image" for b in blocks))
+        self.assertTrue(any("Why spies mailed Monopoly games" in b.get("text", "") for b in blocks))
+
+        # Test adopt_thread idempotency + monitoring
+        mock_show = AsyncMock(return_value={
+            "thread_id": "mcp:ext-123",
+            "title": "External Manual Reel",
+            "link": "https://app.t3.codes/threads/ext-123",
+            "status": "completed",
+            "pending_request_count": 0,
+            "latest_run_id": "run-ext-1",
+            "messages": [{"role": "assistant", "text": json.dumps(out)}],
+            "error": None,
+        })
+        mock_send = AsyncMock(return_value={
+            "thread_id": "mcp:ext-123",
+            "status": "completed",
+            "exit_code": 0,
+            "output": _sample_output(channel="grain", workflow_stage="render_ready"),
+            "reply": "Done",
+            "stderr": "",
+        })
+        mock_llm = AsyncMock(return_value={
+            "text": json.dumps({"verdict": "PASS", "needs_sujay_review": True, "notes": "Looks sharp.", "revision_instructions": ""})
+        })
+        with patch.object(orchestrator.t3_bridge, "show_thread", mock_show), \
+             patch.object(orchestrator.t3_bridge, "send_message", mock_send), \
+             patch.object(orchestrator, "POLL_WATCH_INTERVAL_SECONDS", 0.01), \
+             patch("services.orchestrator.asyncio.sleep", AsyncMock()), \
+             patch("services.llm.complete", mock_llm):
+            adopted = await orchestrator.adopt_thread(
+                thread_id="mcp:ext-123",
+                workflow="grain",
+                project="content",
+            )
+            adopted_again = await orchestrator.adopt_thread(thread_id="mcp:ext-123", workflow="grain")
+            await self._drain_watchers()
+
+        self.assertEqual(adopted["id"], adopted_again["id"])
+        final = orchestrator.get_job(adopted["id"])
+        assert final is not None
+        self.assertEqual(final["thread_id"], "mcp:ext-123")
+        self.assertEqual(final["state"], orchestrator.STATE_AWAITING_SUJAY)
+
 
 if __name__ == "__main__":
     unittest.main()

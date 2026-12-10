@@ -43,6 +43,15 @@ class CancelRequest(BaseModel):
     reason: str = Field(default="Cancelled by user")
 
 
+class AdoptRequest(BaseModel):
+    thread_id: str = Field(..., min_length=3, description="Existing T3 Code thread ID to attach to ATLAS")
+    workflow: str = Field(default="custom", description="Workflow lane: twist-mechanics | mic-respawn | grain | custom")
+    project: str = Field(default="content", description="Project alias or T3 project ID")
+    title: Optional[str] = Field(default=None, description="Optional display title override")
+    use_output_schema: Optional[bool] = Field(default=None)
+    max_revisions: int = Field(default=3, ge=0, le=5)
+
+
 class CallbackRequest(BaseModel):
     job_id: Optional[str] = None
     thread_id: Optional[str] = None
@@ -65,6 +74,20 @@ async def dispatch_job(req: DispatchRequest):
         provider=req.provider,
         model=req.model,
         options=req.options,
+        use_output_schema=req.use_output_schema,
+        max_revisions=req.max_revisions,
+    )
+    return {"ok": True, "job": job}
+
+
+@router.post("/adopt")
+async def adopt_thread(req: AdoptRequest):
+    """Attach a manually started T3 thread to ATLAS for continuous monitoring and Opus 5.5 QA."""
+    job = await orchestrator.adopt_thread(
+        thread_id=req.thread_id,
+        workflow=req.workflow,
+        project=req.project,
+        title=req.title,
         use_output_schema=req.use_output_schema,
         max_revisions=req.max_revisions,
     )

@@ -12,10 +12,13 @@ Mic Respawn, GRAIN) and product repos:
 from __future__ import annotations
 
 import asyncio
+import base64
 from contextlib import contextmanager
 import json
 import logging
 import sqlite3
+import subprocess
+import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -839,6 +842,93 @@ async def cancel_job(job_id: str, reason: str = "Cancelled by user") -> dict[str
     return updated
 
 
+async def adopt_thread(
+    *,
+    thread_id: str,
+    workflow: str = "custom",
+    project: str = "content",
+    title: Optional[str] = None,
+    use_output_schema: Optional[bool] = None,
+    max_revisions: int = 3,
+) -> dict[str, Any]:
+    """Attach an existing manually-started T3 thread to ATLAS for continuous monitoring & QA.
+
+    Opt-in only: threads call `POST /orchestrator/adopt` when Sujay asks them to attach.
+    Idempotent: if `thread_id` is already tracked, returns the existing job (reactivating if needed).
+    """
+    init_db()
+    with _connect() as conn:
+        existing = conn.execute(
+            "SELECT * FROM jobs WHERE thread_id = ? ORDER BY updated_at DESC LIMIT 1",
+            (thread_id,),
+        ).fetchone()
+    if existing:
+        job = _row_to_job(existing)
+        if job.get("dismissed"):
+            job = update_job(job["id"], dismissed=0, event_type="re_adopted", event_detail=f"Re-attached {thread_id}")
+        assert job is not None
+        return job
+
+    # Fetch live metadata from T3 Code so title/link/status are accurate immediately
+    info: dict[str, Any] = {}
+    try:
+        info = await t3_bridge.show_thread(thread_id, messages=3)
+    except Exception as exc:
+        logger.debug("adopt_thread show_thread preview failed for %s: %s", thread_id, exc)
+
+    tpl = WORKFLOW_TEMPLATES.get(workflow, WORKFLOW_TEMPLATES["custom"])
+    effective_project = project or tpl.get("project") or "content"
+    project_id = resolve_project_id(effective_project)
+    effective_schema = tpl["use_output_schema"] if use_output_schema is None else use_output_schema
+    effective_title = title or info.get("title") or f"[Adopted:{workflow}] {thread_id[-12:]}"
+    link = info.get("link") or ""
+    t_status = (info.get("status") or "running").lower()
+    initial_state = STATE_RUNNING
+    job_id = f"job_{uuid.uuid4().hex[:8]}"
+    now = _now_iso()
+
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO jobs (
+                id, project, project_id, workflow, title, prompt,
+                thread_id, thread_link, state, revision_count, max_revisions,
+                provider, model, use_output_schema, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '', '', ?, ?, ?)
+            """,
+            (
+                job_id,
+                effective_project,
+                project_id,
+                workflow,
+                effective_title,
+                f"[Adopted external T3 thread {thread_id}]",
+                thread_id,
+                link,
+                initial_state,
+                max_revisions,
+                1 if effective_schema else 0,
+                now,
+                now,
+            ),
+        )
+        _record_event(conn, job_id, "adopted", f"Adopted external T3 thread {thread_id} (status={t_status})")
+
+    job = get_job(job_id)
+    assert job is not None
+    await _broadcast("job_updated", job)
+
+    # Start continuous watcher right away
+    async def _watch_adopted() -> None:
+        res = await _poll_thread_until_done(job_id, thread_id)
+        if res.get("status") != "cancelled":
+            await _handle_turn_result(job_id, res)
+
+    task = asyncio.create_task(_watch_adopted(), name=f"atlas-orch-adopt-{job_id}")
+    _register_watcher(job_id, task)
+    return job
+
+
 async def handle_callback(payload: dict[str, Any]) -> dict[str, Any]:
     """Handle an explicit push callback from a worker or scheduled task."""
     job_id = payload.get("job_id")
@@ -879,8 +969,8 @@ async def poll_active_jobs() -> int:
     reconciled = 0
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM jobs WHERE state IN (?, ?, ?)",
-            (STATE_RUNNING, STATE_DISPATCHED_TO_PUBLISH, STATE_QUEUED),
+            "SELECT * FROM jobs WHERE state IN (?, ?, ?, ?)",
+            (STATE_RUNNING, STATE_DISPATCHED_TO_PUBLISH, STATE_QUEUED, STATE_INSPECTING),
         ).fetchall()
 
     for row in rows:
@@ -942,6 +1032,31 @@ async def poll_active_jobs() -> int:
             exit_code = 1
 
         reconciled += 1
+        # If ATLAS restarted while waiting on a final publish order that has now completed,
+        # mark it scheduled_or_published directly instead of re-running QA.
+        if job["state"] == STATE_DISPATCHED_TO_PUBLISH and mapped_status == "completed":
+            pub_result = {
+                "thread_id": thread_id,
+                "link": info.get("link", ""),
+                "status": mapped_status,
+                "exit_code": exit_code,
+                "output": None,
+                "reply": last_assistant,
+                "stderr": str(info.get("error") or ""),
+            }
+            worker_out = _extract_worker_output(pub_result) or job.get("worker_output")
+            done_job = update_job(
+                job_id,
+                state=STATE_SCHEDULED_OR_PUBLISHED,
+                last_reply=last_assistant[:4000],
+                worker_output=worker_out,
+                event_type="scheduled_or_published",
+                event_detail="Recovered completed publish/schedule order after restart",
+            )
+            if done_job:
+                await _broadcast("job_completed", done_job)
+            continue
+
         await _handle_turn_result(
             job_id,
             {
@@ -1059,60 +1174,172 @@ def evaluate_publish_gate(
     return ("escalate_to_sujay", f"Default human gate for channel={channel!r}")
 
 
+_QA_PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "qa_reviewer.md"
+
+
+def _load_qa_system_prompt() -> str:
+    try:
+        if _QA_PROMPT_PATH.exists():
+            return _QA_PROMPT_PATH.read_text(encoding="utf-8")
+    except Exception as exc:
+        logger.debug("Failed to load qa_reviewer.md: %s", exc)
+    return (
+        "You are ATLAS's Chief Executive Producer & Growth Director running on Claude Opus 5.5. "
+        "Critique every visual frame, script, hook, pacing, and monetization rule rigorously. "
+        'Respond ONLY with JSON: {"verdict":"PASS"|"REVISE"|"ESCALATE","needs_sujay_review":false,'
+        '"notes":"...","revision_instructions":"..."}'
+    )
+
+
+def _sample_video_frames_sync(video_path: Path, max_frames: int = 5) -> list[tuple[str, bytes]]:
+    """Extract evenly spaced JPEG frames (max 540px wide) from `video_path` via ffmpeg."""
+    frames: list[tuple[str, bytes]] = []
+    try:
+        probe = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1", str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        duration = float((probe.stdout or "").strip() or "0")
+    except Exception:
+        duration = 0.0
+
+    if duration <= 0.5:
+        timestamps = [0.2]
+    else:
+        # Hook frame at 0.3s + evenly spaced beats through payoff
+        fracs = [0.02, 0.25, 0.50, 0.75, 0.94][:max_frames]
+        timestamps = [round(max(0.1, min(duration - 0.1, duration * f)), 2) for f in fracs]
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for idx, ts in enumerate(timestamps):
+            out_jpg = Path(tmpdir) / f"frame_{idx}.jpg"
+            try:
+                proc = subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-ss", str(ts), "-i", str(video_path),
+                        "-frames:v", "1", "-vf", "scale='min(540,iw)':-2",
+                        "-q:v", "5", str(out_jpg),
+                    ],
+                    capture_output=True,
+                    timeout=15,
+                )
+                if proc.returncode == 0 and out_jpg.exists() and out_jpg.stat().st_size > 0:
+                    frames.append((f"{video_path.name} @ {ts:.2f}s", out_jpg.read_bytes()))
+            except Exception:
+                continue
+    return frames
+
+
+async def _build_multimodal_qa_content(
+    job: dict[str, Any],
+    worker_output: Optional[dict[str, Any]],
+    reply_text: str,
+) -> list[dict[str, Any]]:
+    """Build Anthropic multimodal content blocks: metadata + script excerpts + storyboard/video frames."""
+    blocks: list[dict[str, Any]] = []
+    metadata_text = json.dumps(
+        {
+            "job_id": job["id"],
+            "workflow": job["workflow"],
+            "title": job["title"],
+            "revision_count": job["revision_count"],
+            "max_revisions": job["max_revisions"],
+            "worker_output": worker_output,
+            "reply_excerpt": (reply_text or "")[:2000],
+        },
+        ensure_ascii=False,
+    )
+    blocks.append({"type": "text", "text": f"## Worker Submission Metadata\n{metadata_text}"})
+
+    artifacts = (worker_output or {}).get("artifact_paths") or []
+    image_blocks_added = 0
+    max_total_images = 6
+
+    # 1. Attach script / beat sheet / review markdown excerpts
+    script_texts: list[str] = []
+    for raw in artifacts:
+        p = Path(str(raw))
+        if p.suffix.lower() in {".md", ".txt"} and p.exists() and p.is_file():
+            try:
+                content = p.read_text(encoding="utf-8", errors="replace")[:2200]
+                script_texts.append(f"### {p.name}\n{content}")
+                if len(script_texts) >= 2:
+                    break
+            except Exception:
+                continue
+    if script_texts:
+        blocks.append({"type": "text", "text": "## Attached Script / Review Docs\n" + "\n\n".join(script_texts)})
+
+    # 2. Attach storyboard / cover images (.jpg / .png)
+    for raw in artifacts:
+        if image_blocks_added >= 2:
+            break
+        p = Path(str(raw))
+        ext = p.suffix.lower()
+        if ext in {".jpg", ".jpeg", ".png"} and p.exists() and p.is_file():
+            try:
+                if p.stat().st_size <= 3 * 1024 * 1024:
+                    b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+                    media_type = "image/png" if ext == ".png" else "image/jpeg"
+                    blocks.append({"type": "text", "text": f"Image artifact: {p.name}"})
+                    blocks.append({
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": media_type, "data": b64},
+                    })
+                    image_blocks_added += 1
+            except Exception:
+                continue
+
+    # 3. Sample key video frames from the first rendered .mp4/.mov/.webm via ffmpeg
+    remaining = max_total_images - image_blocks_added
+    if remaining > 0:
+        for raw in artifacts:
+            p = Path(str(raw))
+            if p.suffix.lower() in {".mp4", ".mov", ".webm"} and p.exists() and p.is_file():
+                sampled = await asyncio.to_thread(_sample_video_frames_sync, p, min(5, remaining))
+                for label, jpg_bytes in sampled:
+                    blocks.append({"type": "text", "text": f"Video frame: {label}"})
+                    blocks.append({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "image/jpeg",
+                            "data": base64.b64encode(jpg_bytes).decode("ascii"),
+                        },
+                    })
+                    image_blocks_added += 1
+                break
+
+    return blocks
+
+
 async def _run_sonnet_qa(
     job: dict[str, Any],
     worker_output: Optional[dict[str, Any]],
     reply_text: str,
 ) -> dict[str, Any]:
-    """Ask Opus 5.5 (`route='qa_supervisor'`) to review worker output and decide approve/revise/escalate.
+    """Ask Opus 5.5 (`route='qa_supervisor'`) to visually & editorially critique deliverables.
 
+    Loads `prompts/qa_reviewer.md` and attaches script excerpts, storyboard/cover images,
+    and sampled video frames so ATLAS genuinely inspects what goes on your channels.
     All token usage is logged via `services.budget.tracker` inside `llm.complete`.
-    Falls back deterministically if the LLM call errors.
     """
     from services import llm
 
-    system_prompt = (
-        "You are ATLAS's Chief QA Reviewer running on Claude Opus 5.5. You have autonomous authority "
-        "to review Content Studio T3 worker deliverables and either APPROVE them directly (including "
-        "intermediate gates like storyboard -> keyframes -> Gate 4 RunPod LTX-2.5 spend, and clean "
-        "final renders), send concrete REVISE instructions, or ESCALATE to Sujay.\n\n"
-        "Channel standards:\n"
-        "- twist-mechanics: 2026-12-05 density rules (pauses <= 6%, near-still <= 6%, hero head 25-40%, "
-        "visual rival-loses payoff, zero summary epilogue), 5-stage video-reviewer PASS.\n"
-        "- mic-respawn: live remaining campaign budget > $0 verified BEFORE rendering, >= 1% engagement "
-        "debate/opinion trigger + pinned comment, copyright clean, video-reviewer PASS.\n"
-        "- grain: studio-grade editorial2d / flat2d ONLY (ZERO paper-craft, claymation, ink-wash), "
-        "5-stage video-reviewer PASS.\n\n"
-        "Decision rules:\n"
-        "- APPROVE (needs_sujay_review=false) when independent video-reviewer PASSED, no copyright flag, "
-        "and quality meets the bar (even for routine RunPod GPU spend or intermediate storyboard gates).\n"
-        "- REVISE when there is a fixable quality/pacing/rule gap.\n"
-        "- Set needs_sujay_review=true (or verdict=ESCALATE) ONLY if it's a final upload you think Sujay "
-        "should inspect before going public, or if there is a genuine creative/brand/copyright risk.\n\n"
-        "Respond with ONLY a JSON object (no markdown fences):\n"
-        '{"verdict": "PASS" | "REVISE" | "ESCALATE", '
-        '"needs_sujay_review": false, '
-        '"notes": "<1-2 concise plain-English sentences>", '
-        '"revision_instructions": "<concrete fix instructions if REVISE, else empty string>"}'
-    )
-    user_payload = json.dumps(
-        {
-            "job_id": job["id"],
-            "workflow": job["workflow"],
-            "revision_count": job["revision_count"],
-            "max_revisions": job["max_revisions"],
-            "worker_output": worker_output,
-            "reply_excerpt": (reply_text or "")[:1800],
-        },
-        ensure_ascii=False,
-    )
+    system_prompt = _load_qa_system_prompt()
+    content_blocks = await _build_multimodal_qa_content(job, worker_output, reply_text)
 
     try:
         resp = await llm.complete(
-            messages=[{"role": "user", "content": user_payload}],
+            messages=[{"role": "user", "content": content_blocks}],
             system=system_prompt,
             route="qa_supervisor",
-            max_tokens=512,
+            max_tokens=700,
         )
         raw_text = (resp.get("text") or "").strip()
         if "```" in raw_text:
